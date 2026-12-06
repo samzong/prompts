@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"runtime"
 	"strconv"
 	"strings"
 
@@ -19,9 +20,14 @@ import (
 
 type Host interface {
 	IsDesktop() bool
+	ReadClipboard() string
 	Copy(text string) error
+	Paste(text string) (pasted bool, needsAccessibility bool, err error)
 	HidePicker()
 	OpenDataDir(dir string) error
+	PickSourceDir() (string, error)
+	AccessibilityTrusted() bool
+	PromptAccessibility() bool
 	ApplyShortcut(shortcut string, enabled bool) error
 	ApplyTheme(theme string)
 }
@@ -61,7 +67,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
-			if !s.allowedOrigin(r.Header.Get("Origin")) {
+			if !s.allowedOrigin(r.Header.Get("Origin"), r.Host) {
 				writeErr(w, http.StatusForbidden, "origin not allowed")
 				return
 			}
@@ -74,15 +80,17 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 func (s *Server) routes(assets fs.FS) {
 	s.mux.HandleFunc("GET /api/state", s.getState)
 	s.mux.HandleFunc("GET /api/search", s.search)
+	s.mux.HandleFunc("POST /api/reload", s.reload)
 	s.mux.HandleFunc("POST /api/prompts", s.createPrompt)
 	s.mux.HandleFunc("PUT /api/prompts/{id}", s.updatePrompt)
 	s.mux.HandleFunc("DELETE /api/prompts/{id}", s.handleDelete(s.store.DeletePrompt))
 	s.mux.HandleFunc("POST /api/prompts/{id}/copy", s.copyPrompt)
-	s.mux.HandleFunc("POST /api/folders", s.handleNamed(http.StatusCreated, func(_ string, n string) (any, error) { return s.store.CreateFolder(n) }))
-	s.mux.HandleFunc("PUT /api/folders/{id}", s.handleNamed(http.StatusOK, func(id, n string) (any, error) { return s.store.RenameFolder(id, n) }))
-	s.mux.HandleFunc("DELETE /api/folders/{id}", s.handleDelete(s.store.DeleteFolder))
+	s.mux.HandleFunc("POST /api/sources", s.addSource)
+	s.mux.HandleFunc("DELETE /api/sources", s.removeSource)
+	s.mux.HandleFunc("POST /api/sources/pick", s.pickSource)
 	s.mux.HandleFunc("PUT /api/settings", s.updateSettings)
 	s.mux.HandleFunc("POST /api/open-data-dir", s.openDataDir)
+	s.mux.HandleFunc("POST /api/accessibility/prompt", s.promptAccessibility)
 	s.mux.HandleFunc("POST /api/picker/hide", func(w http.ResponseWriter, _ *http.Request) {
 		if s.host != nil {
 			s.host.HidePicker()
@@ -91,21 +99,6 @@ func (s *Server) routes(assets fs.FS) {
 	})
 	if assets != nil {
 		s.mux.Handle("/", http.FileServerFS(assets))
-	}
-}
-
-func (s *Server) handleNamed(code int, fn func(id, name string) (any, error)) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		var req struct{ Name string `json:"name"` }
-		if !decodeJSON(w, r, &req) {
-			return
-		}
-		out, err := fn(r.PathValue("id"), req.Name)
-		if err != nil {
-			writeStoreErr(w, err)
-			return
-		}
-		writeJSON(w, code, out)
 	}
 }
 
@@ -120,12 +113,27 @@ func (s *Server) handleDelete(fn func(string) error) http.HandlerFunc {
 }
 
 func (s *Server) getState(w http.ResponseWriter, _ *http.Request) {
+	axTrusted := s.host != nil && s.host.AccessibilityTrusted()
 	writeJSON(w, http.StatusOK, struct {
 		store.Data
-		Version string `json:"version"`
-		DataDir string `json:"dataDir"`
-		Desktop bool   `json:"desktop"`
-	}{Data: s.store.Snapshot(), Version: s.version, DataDir: s.store.Dir(), Desktop: s.isDesktop()})
+		Version              string `json:"version"`
+		DataDir              string `json:"dataDir"`
+		Desktop              bool   `json:"desktop"`
+		Platform             string `json:"platform"`
+		AccessibilityTrusted bool   `json:"accessibilityTrusted"`
+	}{
+		Data:                 s.store.Snapshot(),
+		Version:              s.version,
+		DataDir:              s.store.Dir(),
+		Desktop:              s.isDesktop(),
+		Platform:             runtime.GOOS,
+		AccessibilityTrusted: axTrusted,
+	})
+}
+
+func (s *Server) reload(w http.ResponseWriter, _ *http.Request) {
+	s.store.Reload()
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) search(w http.ResponseWriter, r *http.Request) {
@@ -134,7 +142,11 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 	if limit <= 0 || limit > 200 {
 		limit = 20
 	}
-	writeJSON(w, http.StatusOK, s.store.Search(q.Get("q"), q.Get("folder"), q.Get("tag"), limit))
+	source := q.Get("source")
+	if source == "" {
+		source = q.Get("folder")
+	}
+	writeJSON(w, http.StatusOK, s.store.Search(q.Get("q"), source, q.Get("tag"), limit))
 }
 
 func (s *Server) createPrompt(w http.ResponseWriter, r *http.Request) {
@@ -164,17 +176,117 @@ func (s *Server) updatePrompt(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) copyPrompt(w http.ResponseWriter, r *http.Request) {
-	var req struct{ Variables map[string]string `json:"variables"` }
+	var req struct {
+		Variables map[string]string `json:"variables"`
+		Paste     bool              `json:"paste"`
+		Hide      bool              `json:"hide"`
+	}
 	if !decodeOptionalJSON(w, r, &req) {
 		return
 	}
-	content, err := s.store.UsePrompt(r.PathValue("id"), req.Variables)
+	id := r.PathValue("id")
+	vars := req.Variables
+	if p, ok := s.store.GetPrompt(id); ok && store.HasDynamicVar(p.Content, "clipboard") {
+		if vars == nil {
+			vars = map[string]string{}
+		}
+		if vars["clipboard"] == "" && s.host != nil {
+			vars["clipboard"] = s.host.ReadClipboard()
+		}
+	}
+	content, err := s.store.UsePrompt(id, vars)
 	if err != nil {
 		writeStoreErr(w, err)
 		return
 	}
+	if req.Paste && s.host != nil && s.store.Settings().AutoPaste {
+		pasted, needsAX, err := s.host.Paste(content)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"content":            content,
+			"copied":             true,
+			"pasted":             pasted,
+			"needsAccessibility": needsAX,
+		})
+		return
+	}
 	copied := s.host != nil && s.host.Copy(content) == nil
-	writeJSON(w, http.StatusOK, map[string]any{"content": content, "copied": copied})
+	if (req.Hide || req.Paste) && s.host != nil {
+		s.host.HidePicker()
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"content":            content,
+		"copied":             copied,
+		"pasted":             false,
+		"needsAccessibility": false,
+	})
+}
+
+func (s *Server) addSource(w http.ResponseWriter, r *http.Request) {
+	if !s.isDesktop() {
+		writeErr(w, http.StatusNotImplemented, "manage folders in desktop app or config.json")
+		return
+	}
+	var req struct{ Path string `json:"path"` }
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	src, err := s.store.AddSource(req.Path)
+	if err != nil {
+		writeStoreErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, src)
+}
+
+func (s *Server) removeSource(w http.ResponseWriter, r *http.Request) {
+	if !s.isDesktop() {
+		writeErr(w, http.StatusNotImplemented, "manage folders in desktop app or config.json")
+		return
+	}
+	var req struct{ Path string `json:"path"` }
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	if err := s.store.RemoveSource(req.Path); err != nil {
+		writeStoreErr(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) pickSource(w http.ResponseWriter, _ *http.Request) {
+	if s.host == nil {
+		writeErr(w, http.StatusNotImplemented, "unavailable in web mode")
+		return
+	}
+	chosen, err := s.host.PickSourceDir()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if strings.TrimSpace(chosen) == "" {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	src, err := s.store.AddSource(chosen)
+	if err != nil {
+		writeStoreErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, src)
+}
+
+func (s *Server) promptAccessibility(w http.ResponseWriter, _ *http.Request) {
+	if s.host == nil {
+		writeErr(w, http.StatusNotImplemented, "unavailable in web mode")
+		return
+	}
+	trusted := s.host.PromptAccessibility()
+	writeJSON(w, http.StatusOK, map[string]bool{"trusted": trusted})
 }
 
 func (s *Server) updateSettings(w http.ResponseWriter, r *http.Request) {
@@ -211,12 +323,35 @@ func (s *Server) updateSettings(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, saved)
 }
 
-func (s *Server) openDataDir(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) openDataDir(w http.ResponseWriter, r *http.Request) {
 	if s.host == nil {
 		writeErr(w, http.StatusNotImplemented, "unavailable in web mode")
 		return
 	}
-	if err := s.host.OpenDataDir(s.store.Dir()); err != nil {
+	var req struct{ Path string `json:"path"` }
+	if !decodeOptionalJSON(w, r, &req) {
+		return
+	}
+	target := s.store.Dir()
+	if req.Path != "" {
+		allowed := false
+		for _, src := range s.store.Settings().Sources {
+			if src == req.Path {
+				allowed = true
+				target = src
+				break
+			}
+		}
+		if !allowed {
+			writeErr(w, http.StatusBadRequest, "path is not a mounted source")
+			return
+		}
+	}
+	if fi, err := os.Stat(target); err != nil || !fi.IsDir() {
+		writeErr(w, http.StatusBadRequest, "folder does not exist")
+		return
+	}
+	if err := s.host.OpenDataDir(target); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -231,7 +366,7 @@ func (s *Server) allowedHost(raw string) bool {
 	return s.extraHosts[h]
 }
 
-func (s *Server) allowedOrigin(origin string) bool {
+func (s *Server) allowedOrigin(origin, reqHost string) bool {
 	if origin == "" {
 		return true
 	}
@@ -245,6 +380,9 @@ func (s *Server) allowedOrigin(origin string) bool {
 	h := strings.ToLower(u.Hostname())
 	if s.isDesktop() && (u.Scheme == "wails" || h == "wails.localhost") {
 		return true
+	}
+	if !s.isDesktop() && reqHost != "" && !strings.EqualFold(u.Host, strings.TrimSpace(reqHost)) {
+		return false
 	}
 	return h == "localhost" || h == "127.0.0.1" || h == "::1" || s.extraHosts[h]
 }

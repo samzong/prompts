@@ -7,24 +7,25 @@
 <title>Quick Picker</title>
 <link rel="stylesheet" href="/tokens.css">
 <link rel="stylesheet" href="/app.css">
+<link rel="stylesheet" href="/picker.css">
 </head>
 <body class="picker-body">
 <div class="picker">
-  <div class="picker-top" style="--wails-draggable:drag">
-    <span class="picker-ic" id="pickerSearchIcon"></span>
-    <input id="q" class="picker-input" style="--wails-draggable:no-drag" type="text" placeholder="Search prompts…" autocomplete="off" spellcheck="false" autofocus>
-    <kbd class="kbd-hint">Esc</kbd>
+  <div class="picker-top" id="pickerTop">
+    <button type="button" class="icon-btn" id="pickerBack" title="Back to search" hidden></button>
+    <span class="picker-ic" id="pickerIcon"></span>
+    <input class="picker-input" id="q" type="text" placeholder="Search prompts…" autocomplete="off" spellcheck="false" autofocus>
+    <div class="picker-fill-title" id="fillTitle" hidden></div>
+    <kbd>Esc</kbd>
   </div>
   <div class="picker-list" id="list"></div>
+  <div class="picker-fill" id="fillView" hidden></div>
   <div class="picker-foot">
-    <div class="picker-hints">
-      <span><kbd>↑</kbd><kbd>↓</kbd> Navigate</span>
-      <span><kbd>⏎</kbd> Copy</span>
-      <span><kbd>Esc</kbd> Close</span>
-    </div>
+    <div class="picker-hints" id="pickerHints"></div>
     <span class="tabular" id="count"></span>
   </div>
 </div>
+<div class="toast-stack" id="toasts"></div>
 <script src="/icons.js"></script>
 <script src="/dom.js"></script>
 <script src="/picker.js"></script>

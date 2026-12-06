@@ -9,29 +9,88 @@ import (
 	"time"
 )
 
-func TestLegacyMigrationPreservesFilesAndLoadsData(t *testing.T) {
-	dir := t.TempDir()
-	legacyData := filepath.Join(dir, "prompts-data")
-	legacySettings := filepath.Join(dir, "prompts")
-	if err := os.MkdirAll(legacyData, 0o755); err != nil {
+func TestMarkdownSourceRoundTripAndGitCleanUsage(t *testing.T) {
+	dataDir := t.TempDir()
+	cmdsDir := t.TempDir()
+	challengePath := filepath.Join(cmdsDir, "challenge.md")
+	original := "Stress-test {claim} using {clipboard} on {date}.\n"
+	if err := os.WriteFile(challengePath, []byte(original), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(legacySettings, 0o755); err != nil {
+	beforeInfo, _ := os.Stat(challengePath)
+
+	s, err := Open(dataDir)
+	if err != nil {
 		t.Fatal(err)
 	}
-	promptsJSON := `[{"id":"p1","title":"Code Review","content":"Review {lang} for {goal}","tags":["dev"],"folderId":"f1","createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-02T00:00:00Z","usageCount":4}]`
-	foldersJSON := `[{"id":"f1","name":"Work","createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-01T00:00:00Z"}]`
-	settingsJSON := `{"globalShortcut":{"quickPicker":"CommandOrControl+Shift+K","enabled":true},"appearance":{"theme":"dark"},"general":{"startAtLogin":true}}`
-	if err := os.WriteFile(filepath.Join(legacyData, "prompts.json"), []byte(promptsJSON), 0o644); err != nil {
+	src, err := s.AddSource(cmdsDir)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(legacyData, "folders.json"), []byte(foldersJSON), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(legacySettings, "settings.json"), []byte(settingsJSON), 0o644); err != nil {
-		t.Fatal(err)
+	if !src.Valid || src.Count != 1 {
+		t.Fatalf("unexpected source: %+v", src)
 	}
 
+	p, ok := s.GetPrompt("challenge")
+	if !ok || p.Title != "challenge" || p.Slug != "challenge" {
+		t.Fatalf("unexpected prompt: %+v", p)
+	}
+	if len(p.Variables) != 1 || p.Variables[0] != "claim" {
+		t.Fatalf("expected only manual variable [claim], got %+v", p.Variables)
+	}
+	if !HasDynamicVar(p.Content, "clipboard") {
+		t.Fatal("expected clipboard dynamic variable detection")
+	}
+
+	rendered, err := s.UsePrompt(p.ID, map[string]string{"claim": "cache", "clipboard": "trace log"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantDate := time.Now().Format("2006-01-02")
+	if rendered != "Stress-test cache using trace log on "+wantDate+"." {
+		t.Fatalf("unexpected render: %q", rendered)
+	}
+	afterInfo, _ := os.Stat(challengePath)
+	if !afterInfo.ModTime().Equal(beforeInfo.ModTime()) {
+		t.Fatal("UsePrompt must never modify the markdown file")
+	}
+
+	updated, err := s.UpdatePrompt(p.ID, Prompt{Title: "challenge", Content: "Updated pure markdown body"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := os.ReadFile(updated.FilePath)
+	if strings.HasPrefix(string(raw), "---\n") {
+		t.Fatalf("pure markdown should stay frontmatter-free: %q", string(raw))
+	}
+
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	got, ok := reopened.GetPrompt("challenge")
+	if !ok || got.UsageCount != 1 {
+		t.Fatalf("usage count did not persist via usage.json: %+v", got)
+	}
+
+	if err := reopened.RemoveSource(cmdsDir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(challengePath); err != nil {
+		t.Fatalf("RemoveSource must never delete files on disk: %v", err)
+	}
+}
+
+func TestLegacyDataJSONMigrationPreservesOriginal(t *testing.T) {
+	dir := t.TempDir()
+	dataJSON := `{"prompts":[{"id":"p1","title":"Code Review","content":"Review {lang}","tags":["dev"],"folderId":"f1","usageCount":3}],"folders":[{"id":"f1","name":"Work"}],"settings":{"shortcut":"CmdOrCtrl+Shift+K","shortcutEnabled":true,"theme":"dark","startAtLogin":true}}`
+	if err := os.WriteFile(filepath.Join(dir, "data.json"), []byte(dataJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	s, err := Open(dir)
 	if err != nil {
 		t.Fatal(err)
@@ -39,166 +98,122 @@ func TestLegacyMigrationPreservesFilesAndLoadsData(t *testing.T) {
 	defer s.Close()
 
 	snap := s.Snapshot()
-	if len(snap.Prompts) != 1 || snap.Prompts[0].Title != "Code Review" {
+	if len(snap.Prompts) != 1 || snap.Prompts[0].Title != "Code Review" || snap.Prompts[0].Folder != "work" {
 		t.Fatalf("unexpected migrated prompts: %+v", snap.Prompts)
 	}
-	if len(snap.Prompts[0].Variables) != 2 || snap.Prompts[0].Variables[0] != "lang" || snap.Prompts[0].Variables[1] != "goal" {
-		t.Fatalf("unexpected variables: %+v", snap.Prompts[0].Variables)
+	if len(snap.Prompts[0].Tags) != 1 || snap.Prompts[0].Tags[0] != "dev" || snap.Prompts[0].UsageCount != 3 {
+		t.Fatalf("unexpected migrated tags/usage: %+v", snap.Prompts[0])
 	}
-	if len(snap.Folders) != 1 || snap.Folders[0].Name != "Work" {
-		t.Fatalf("unexpected folders: %+v", snap.Folders)
-	}
-	if len(snap.Prompts[0].Tags) != 1 || snap.Prompts[0].Tags[0] != "dev" {
-		t.Fatalf("unexpected prompt tags: %+v", snap.Prompts[0].Tags)
-	}
-	if snap.Settings.Shortcut != "CmdOrCtrl+Shift+K" || snap.Settings.Theme != "dark" || !snap.Settings.StartAtLogin {
-		t.Fatalf("unexpected settings: %+v", snap.Settings)
-	}
-	if _, err := os.Stat(filepath.Join(legacyData, "prompts.json")); err != nil {
-		t.Fatalf("legacy file must be preserved: %v", err)
+	if snap.Settings.Theme != "dark" || snap.Settings.Shortcut != "CmdOrCtrl+Shift+K" {
+		t.Fatalf("unexpected migrated settings: %+v", snap.Settings)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "data.json")); err != nil {
-		t.Fatalf("data.json must be written: %v", err)
+		t.Fatalf("original data.json must stay intact: %v", err)
 	}
 }
 
-func TestPersistenceCascadeAndUseFlush(t *testing.T) {
-	dir := t.TempDir()
-	s, err := Open(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	folder, err := s.CreateFolder("Engineering")
-	if err != nil {
-		t.Fatal(err)
-	}
-	p, err := s.CreatePrompt(Prompt{
-		Title:    "Refactor Helper",
-		Content:  "Rewrite {file.go} with {goal}",
-		Tags:     []string{"golang"},
-		FolderID: folder.ID,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	rendered, err := s.UsePrompt(p.ID, map[string]string{"file.go": "main.go", "goal": "speed"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if rendered != "Rewrite main.go with speed" {
-		t.Fatalf("unexpected rendered content: %q", rendered)
-	}
-	if got := Render("Hello { name } and {keep}", map[string]string{"name": "Go", "keep": ""}); got != "Hello Go and {keep}" {
-		t.Fatalf("unexpected padded/empty variable render: %q", got)
-	}
-	if err := s.Close(); err != nil {
-		t.Fatal(err)
-	}
-
-	reopened, err := Open(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer reopened.Close()
-	got, ok := reopened.GetPrompt(p.ID)
-	if !ok || got.UsageCount != 1 {
-		t.Fatalf("usage count did not flush on Close: %+v", got)
-	}
-	if err := reopened.DeleteFolder(folder.ID); err != nil {
-		t.Fatal(err)
-	}
-	got, _ = reopened.GetPrompt(p.ID)
-	if got.FolderID != "" {
-		t.Fatalf("deleting folder did not clear prompt folderId: %+v", got)
-	}
-}
-
-func TestSearchRankingAndTagFilter(t *testing.T) {
+func TestSearchRankingAndPathContainment(t *testing.T) {
 	s, err := Open(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	_, _ = s.CreatePrompt(Prompt{Title: "Notes", Content: "code snippet here"})
-	_, _ = s.CreatePrompt(Prompt{Title: "Code Review", Content: "inspect diff", Tags: []string{"dev"}})
-	_, _ = s.CreatePrompt(Prompt{Title: "My Code Helper", Content: "general", Tags: []string{"dev"}})
-
-	res := s.Search("code", "", "", 20)
-	if len(res) != 3 || res[0].Title != "Code Review" || res[1].Title != "My Code Helper" || res[2].Title != "Notes" {
-		t.Fatalf("unexpected ranking order: %+v", res)
+	if _, err := s.CreatePrompt(Prompt{Title: "Notes", Content: "challenge snippet here"}); err != nil {
+		t.Fatal(err)
 	}
-	tagged := s.Search("", "", "dev", 20)
+	if _, err := s.CreatePrompt(Prompt{Title: "challenge", Content: "counter-evidence check", Tags: []string{"review"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CreatePrompt(Prompt{Title: "challenge-deep", Content: "extended", Tags: []string{"review"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CreatePrompt(Prompt{Title: "escape", Folder: "../../etc", Content: "bad"}); err == nil {
+		t.Fatal("expected traversal error")
+	}
+	if _, err := s.CreatePrompt(Prompt{Title: "hidden", Folder: ".git", Content: "bad"}); err == nil {
+		t.Fatal("expected hidden folder rejection")
+	}
+	if _, err := s.AddSource("/"); err == nil {
+		t.Fatal("expected root source rejection")
+	}
+	if _, err := s.CreatePrompt(Prompt{Title: "huge", Content: strings.Repeat("a", maxMarkdownBytes+1)}); err == nil {
+		t.Fatal("expected size limit error")
+	}
+	if !HasDynamicVar(`{"clip": "{clipboard}"}`, "clipboard") {
+		t.Fatal("HasDynamicVar must find {clipboard} after earlier brace on same line")
+	}
+
+	realDir := t.TempDir()
+	linkDir := filepath.Join(t.TempDir(), "linked-commands")
+	if err := os.Symlink(realDir, linkDir); err != nil {
+		t.Fatal(err)
+	}
+	richDoc := "---\ntitle: Rich\ntags: [\"a, b\", ops]\nmodel: claude\n---\n\n---\nBody line\n"
+	if err := os.WriteFile(filepath.Join(realDir, "rich.md"), []byte(richDoc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	src, err := s.AddSource(linkDir)
+	if err != nil || !src.Valid || src.Count != 1 {
+		t.Fatalf("symlinked source scan failed: %+v, err=%v", src, err)
+	}
+	rich, ok := s.GetPrompt("rich")
+	if !ok || len(rich.Tags) != 2 || rich.Tags[0] != "a, b" {
+		t.Fatalf("unexpected parsed rich prompt: %+v", rich)
+	}
+	if _, err := s.UpdatePrompt(rich.ID, Prompt{Title: "Rich", Tags: rich.Tags, Content: "---\nUpdated body"}); err != nil {
+		t.Fatal(err)
+	}
+	savedRaw, _ := os.ReadFile(filepath.Join(realDir, "rich.md"))
+	if !strings.Contains(string(savedRaw), "model: claude") {
+		t.Fatalf("unknown frontmatter key was dropped: %s", string(savedRaw))
+	}
+	reParsed, ok := s.GetPrompt("rich")
+	if !ok || !strings.HasPrefix(reParsed.Content, "---\nUpdated body") {
+		t.Fatalf("leading horizontal rule was corrupted: %+v", reParsed)
+	}
+
+	res := s.Search("challenge", "", "", 20)
+	if len(res) != 3 || res[0].Slug != "challenge" || res[1].Slug != "challenge-deep" {
+		t.Fatalf("unexpected slug-first ranking: %+v", res)
+	}
+	tagged := s.Search("", "", "review", 20)
 	if len(tagged) != 2 {
-		t.Fatalf("unexpected tag filter result: %+v", tagged)
+		t.Fatalf("unexpected tag filter count: %d", len(tagged))
 	}
 }
 
-func seedBenchmarkStore(b *testing.B, n int) (*Store, string) {
-	b.Helper()
+func BenchmarkSearch1000(b *testing.B) {
 	s, err := Open(b.TempDir())
 	if err != nil {
 		b.Fatal(err)
 	}
+	defer s.Close()
 	now := time.Now().UTC()
-	body := "You are an expert assistant. Please analyze {input} with {style} tone.\n" +
-		strings.Repeat("Lorem ipsum dolor sit amet, consectetur adipiscing elit. ", 8)
-	s.data.Prompts = make([]Prompt, n)
-	for i := 0; i < n; i++ {
-		suffix := "summary"
+	body := "You are an expert assistant. Analyze {input} with {style} tone."
+	s.prompts = make([]Prompt, 1000)
+	s.index = make([]indexedPrompt, 1000)
+	for i := 0; i < 1000; i++ {
+		slug := fmt.Sprintf("prompt-%d", i)
 		if i%17 == 0 {
-			suffix = "code review"
+			slug = fmt.Sprintf("challenge-%d", i)
 		}
-		tag2 := "writing"
-		if i%7 == 0 {
-			tag2 = "coding"
+		p := Prompt{
+			ID:         fmt.Sprintf("id-%d", i),
+			Slug:       slug,
+			Title:      slug,
+			Content:    body,
+			Tags:       []string{fmt.Sprintf("tag-%d", i%20)},
+			Variables:  []string{"input", "style"},
+			UpdatedAt:  now,
+			UsageCount: i % 50,
 		}
-		s.data.Prompts[i] = Prompt{
-			ID:          fmt.Sprintf("id-%d", i),
-			Title:       fmt.Sprintf("Prompt Title %d %s", i, suffix),
-			Description: fmt.Sprintf("Description for prompt number %d", i),
-			Content:     body,
-			Tags:        []string{fmt.Sprintf("tag-%d", i%20), tag2},
-			Variables:   []string{"input", "style"},
-			CreatedAt:   now,
-			UpdatedAt:   now,
-			UsageCount:  i % 50,
-		}
+		s.prompts[i] = p
+		s.index[i] = buildIndex(p)
 	}
-	s.rebuildIndex()
-	return s, "id-0"
-}
-
-func BenchmarkSearch1000(b *testing.B) {
-	s, _ := seedBenchmarkStore(b, 1000)
-	defer s.Close()
 	b.ResetTimer()
 	for b.Loop() {
-		res := s.Search("code", "", "", 20)
-		if len(res) == 0 {
+		if len(s.Search("challenge", "", "", 20)) == 0 {
 			b.Fatal("expected matches")
-		}
-	}
-}
-
-func BenchmarkSearch5000(b *testing.B) {
-	s, _ := seedBenchmarkStore(b, 5000)
-	defer s.Close()
-	b.ResetTimer()
-	for b.Loop() {
-		res := s.Search("code", "", "", 20)
-		if len(res) == 0 {
-			b.Fatal("expected matches")
-		}
-	}
-}
-
-func BenchmarkUsePrompt5000(b *testing.B) {
-	s, id := seedBenchmarkStore(b, 5000)
-	defer s.Close()
-	b.ResetTimer()
-	for b.Loop() {
-		if _, err := s.UsePrompt(id, nil); err != nil {
-			b.Fatal(err)
 		}
 	}
 }

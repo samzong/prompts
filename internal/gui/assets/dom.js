@@ -62,20 +62,29 @@ function toast(msg, err) {
   setTimeout(() => t.remove(), 2400);
 }
 
+function isDynamicVar(name) {
+  const low = name.trim().toLowerCase();
+  return low === "clipboard" || low === "date";
+}
+
 function extractVariables(content) {
   const out = [];
   for (const m of content.matchAll(/\{([^{\r\n}]+)\}/g)) {
     const name = m[1].trim();
-    if (name && !out.includes(name)) out.push(name);
+    if (name && !isDynamicVar(name) && !out.includes(name)) out.push(name);
   }
   return out;
 }
 
 function substituteVars(content, values) {
+  const today = new Date();
+  const dateStr = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}`;
   return content.replace(/\{([^{\r\n}]+)\}/g, (match, raw) => {
     const key = raw.trim();
-    const val = Object.hasOwn(values, key) ? values[key] : "";
-    return val !== "" ? val : match;
+    const val = values && Object.hasOwn(values, key) ? values[key] : "";
+    if (val !== "") return val;
+    if (key.toLowerCase() === "date") return dateStr;
+    return match;
   });
 }
 

@@ -1,8 +1,6 @@
 package store
 
 import (
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"os"
@@ -16,34 +14,39 @@ import (
 
 type Prompt struct {
 	ID          string    `json:"id"`
+	Slug        string    `json:"slug"`
 	Title       string    `json:"title"`
 	Content     string    `json:"content"`
 	Description string    `json:"description,omitempty"`
 	Variables   []string  `json:"variables"`
 	Tags        []string  `json:"tags"`
-	FolderID    string    `json:"folderId,omitempty"`
-	CreatedAt   time.Time `json:"createdAt"`
+	Source      string    `json:"source"`
+	Folder      string    `json:"folder,omitempty"`
+	RelPath     string    `json:"relPath"`
+	FilePath    string    `json:"filePath"`
 	UpdatedAt   time.Time `json:"updatedAt"`
 	UsageCount  int       `json:"usageCount"`
 }
 
-type Folder struct {
-	ID        string    `json:"id"`
-	Name      string    `json:"name"`
-	CreatedAt time.Time `json:"createdAt"`
-	UpdatedAt time.Time `json:"updatedAt"`
+type Source struct {
+	Path  string `json:"path"`
+	Name  string `json:"name"`
+	Count int    `json:"count"`
+	Valid bool   `json:"valid"`
 }
 
 type Settings struct {
-	Shortcut        string `json:"shortcut"`
-	ShortcutEnabled bool   `json:"shortcutEnabled"`
-	Theme           string `json:"theme"`
-	StartAtLogin    bool   `json:"startAtLogin"`
+	Sources         []string `json:"sources"`
+	Shortcut        string   `json:"shortcut"`
+	ShortcutEnabled bool     `json:"shortcutEnabled"`
+	AutoPaste       bool     `json:"autoPaste"`
+	Theme           string   `json:"theme"`
+	StartAtLogin    bool     `json:"startAtLogin"`
 }
 
 type Data struct {
 	Prompts  []Prompt `json:"prompts"`
-	Folders  []Folder `json:"folders"`
+	Sources  []Source `json:"sources"`
 	Settings Settings `json:"settings"`
 }
 
@@ -54,6 +57,7 @@ type SearchResult struct {
 
 type indexedPrompt struct {
 	haystack string
+	slug     string
 	title    string
 	content  string
 	desc     string
@@ -61,18 +65,31 @@ type indexedPrompt struct {
 }
 
 type Store struct {
-	mu       sync.RWMutex
-	dir      string
-	path     string
-	data     Data
-	index    []indexedPrompt
-	dirty    bool
-	timer    *time.Timer
-	onChange func()
+	mu          sync.RWMutex
+	dir         string
+	configPath  string
+	usagePath   string
+	settings    Settings
+	usage       map[string]int
+	prompts     []Prompt
+	sources     []Source
+	index       []indexedPrompt
+	fingerprint string
+	dirtyUsage  bool
+	timer       *time.Timer
+	onChange    func()
+	stopCh      chan struct{}
+	watchDone   chan struct{}
+	closeOnce   sync.Once
 }
 
 func DefaultSettings() Settings {
-	return Settings{Shortcut: "CmdOrCtrl+Shift+P", ShortcutEnabled: true, Theme: "system"}
+	return Settings{
+		Shortcut:        "CmdOrCtrl+Shift+P",
+		ShortcutEnabled: true,
+		AutoPaste:       runtime.GOOS == "darwin",
+		Theme:           "system",
+	}
 }
 
 func DefaultDir() string {
@@ -94,6 +111,7 @@ func DefaultDir() string {
 }
 
 func Open(dir string) (*Store, error) {
+	isolated := dir != "" || strings.TrimSpace(os.Getenv("PROMPTS_DATA_DIR")) != ""
 	if dir == "" {
 		dir = DefaultDir()
 	}
@@ -101,24 +119,92 @@ func Open(dir string) (*Store, error) {
 		return nil, err
 	}
 	s := &Store{
-		dir:  dir,
-		path: filepath.Join(dir, "data.json"),
-		data: Data{Prompts: []Prompt{}, Folders: []Folder{}, Settings: DefaultSettings()},
+		dir:        dir,
+		configPath: filepath.Join(dir, "config.json"),
+		usagePath:  filepath.Join(dir, "usage.json"),
+		settings:   DefaultSettings(),
+		usage:      map[string]int{},
+		stopCh:     make(chan struct{}),
+		watchDone:  make(chan struct{}),
 	}
-	if raw, err := os.ReadFile(s.path); err == nil {
-		if err := json.Unmarshal(raw, &s.data); err != nil {
+	if raw, err := os.ReadFile(s.usagePath); err == nil {
+		_ = json.Unmarshal(raw, &s.usage)
+		if s.usage == nil {
+			s.usage = map[string]int{}
+		}
+	}
+	if raw, err := os.ReadFile(s.configPath); err == nil {
+		if err := json.Unmarshal(raw, &s.settings); err != nil {
 			return nil, err
 		}
+		s.normalizeSettings()
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, err
-	} else if s.migrateLegacy() {
-		s.normalize()
-		s.rebuildIndex()
-		return s, s.saveAtomicLocked()
+	} else {
+		s.bootstrapFirstRun(isolated)
+		if err := s.saveConfigLocked(); err != nil {
+			return nil, err
+		}
 	}
-	s.normalize()
-	s.rebuildIndex()
+	s.rescanLocked()
+	s.fingerprint = sourceFingerprint(s.settings.Sources)
+	go s.watchLoop()
 	return s, nil
+}
+
+func (s *Store) bootstrapFirstRun(isolated bool) {
+	if !isolated {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			agentCmds := filepath.Join(home, ".agents", "commands")
+			if fi, err := os.Stat(agentCmds); err == nil && fi.IsDir() {
+				s.settings.Sources = append(s.settings.Sources, agentCmds)
+			}
+		}
+	}
+	if migratedDir := s.migrateLegacyJSON(); migratedDir != "" {
+		if !slices.Contains(s.settings.Sources, migratedDir) {
+			s.settings.Sources = append(s.settings.Sources, migratedDir)
+		}
+	}
+	if len(s.settings.Sources) == 0 {
+		def := filepath.Join(s.dir, "prompts")
+		_ = os.MkdirAll(def, 0o755)
+		s.settings.Sources = []string{def}
+	}
+	s.normalizeSettings()
+}
+
+func (s *Store) watchLoop() {
+	defer close(s.watchDone)
+	ticker := time.NewTicker(1500 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-s.stopCh:
+			return
+		case <-ticker.C:
+			s.mu.RLock()
+			srcs := slices.Clone(s.settings.Sources)
+			prevFP := s.fingerprint
+			s.mu.RUnlock()
+			nextFP := sourceFingerprint(srcs)
+			if nextFP == prevFP {
+				continue
+			}
+			s.mu.Lock()
+			if !slices.Equal(srcs, s.settings.Sources) {
+				s.mu.Unlock()
+				continue
+			}
+			s.rescanLocked()
+			s.fingerprint = nextFP
+			cb := s.onChange
+			s.mu.Unlock()
+			if cb != nil {
+				go cb()
+			}
+		}
+	}
 }
 
 func (s *Store) Dir() string { return s.dir }
@@ -130,28 +216,41 @@ func (s *Store) OnChange(fn func()) {
 }
 
 func (s *Store) Close() error {
+	s.closeOnce.Do(func() { close(s.stopCh) })
+	<-s.watchDone
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.timer != nil {
 		s.timer.Stop()
 		s.timer = nil
 	}
-	if !s.dirty {
+	if !s.dirtyUsage {
 		return nil
 	}
-	s.dirty = false
-	return s.saveAtomicLocked()
+	s.dirtyUsage = false
+	return s.saveUsageLocked()
+}
+
+func (s *Store) Reload() {
+	s.mu.Lock()
+	s.rescanLocked()
+	s.fingerprint = sourceFingerprint(s.settings.Sources)
+	cb := s.onChange
+	s.mu.Unlock()
+	if cb != nil {
+		go cb()
+	}
 }
 
 func (s *Store) Snapshot() Data {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	out := Data{
-		Prompts:  make([]Prompt, len(s.data.Prompts)),
-		Folders:  slices.Clone(s.data.Folders),
-		Settings: s.data.Settings,
+		Prompts:  make([]Prompt, len(s.prompts)),
+		Sources:  slices.Clone(s.sources),
+		Settings: s.cloneSettingsLocked(),
 	}
-	for i, p := range s.data.Prompts {
+	for i, p := range s.prompts {
 		out.Prompts[i] = clonePrompt(p)
 	}
 	return out
@@ -160,18 +259,24 @@ func (s *Store) Snapshot() Data {
 func (s *Store) Settings() Settings {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.data.Settings
+	return s.cloneSettingsLocked()
 }
 
-func (s *Store) Search(query, folderID, tag string, limit int) []SearchResult {
+func (s *Store) cloneSettingsLocked() Settings {
+	cfg := s.settings
+	cfg.Sources = slices.Clone(s.settings.Sources)
+	return cfg
+}
+
+func (s *Store) Search(query, source, tag string, limit int) []SearchResult {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	q := strings.ToLower(strings.TrimSpace(query))
 	type hit struct{ idx, score int }
-	hits := make([]hit, 0, min(len(s.data.Prompts), 32))
-	for i := range s.data.Prompts {
-		p := &s.data.Prompts[i]
-		if folderID != "" && p.FolderID != folderID {
+	hits := make([]hit, 0, min(len(s.prompts), 32))
+	for i := range s.prompts {
+		p := &s.prompts[i]
+		if source != "" && p.Source != source && !strings.EqualFold(filepath.Base(p.Source), source) && !strings.EqualFold(p.Folder, source) {
 			continue
 		}
 		if tag != "" && !slices.Contains(p.Tags, tag) {
@@ -182,6 +287,13 @@ func (s *Store) Search(query, folderID, tag string, limit int) []SearchResult {
 			idx := &s.index[i]
 			if !strings.Contains(idx.haystack, q) {
 				continue
+			}
+			if idx.slug == q {
+				score += 200
+			} else if strings.HasPrefix(idx.slug, q) {
+				score += 150
+			} else if strings.Contains(idx.slug, q) {
+				score += 120
 			}
 			if strings.Contains(idx.title, q) {
 				score += 100
@@ -210,7 +322,7 @@ func (s *Store) Search(query, folderID, tag string, limit int) []SearchResult {
 		if a.score != b.score {
 			return b.score - a.score
 		}
-		pa, pb := &s.data.Prompts[a.idx], &s.data.Prompts[b.idx]
+		pa, pb := &s.prompts[a.idx], &s.prompts[b.idx]
 		if pa.UsageCount != pb.UsageCount {
 			return pb.UsageCount - pa.UsageCount
 		}
@@ -227,96 +339,293 @@ func (s *Store) Search(query, folderID, tag string, limit int) []SearchResult {
 	}
 	out := make([]SearchResult, len(hits))
 	for i, h := range hits {
-		out[i] = SearchResult{Prompt: clonePrompt(s.data.Prompts[h.idx]), Score: h.score}
+		out[i] = SearchResult{Prompt: clonePrompt(s.prompts[h.idx]), Score: h.score}
 	}
 	return out
 }
 
-func (s *Store) GetPrompt(idOrTitle string) (Prompt, bool) {
+func (s *Store) GetPrompt(idOrSlug string) (Prompt, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	for _, p := range s.data.Prompts {
-		if p.ID == idOrTitle {
+	for _, p := range s.prompts {
+		if p.ID == idOrSlug {
 			return clonePrompt(p), true
 		}
 	}
-	lower := strings.ToLower(strings.TrimSpace(idOrTitle))
-	for _, p := range s.data.Prompts {
-		if strings.ToLower(p.Title) == lower {
+	lower := strings.ToLower(strings.TrimSpace(idOrSlug))
+	for _, p := range s.prompts {
+		if strings.ToLower(p.Slug) == lower || strings.ToLower(p.Title) == lower {
 			return clonePrompt(p), true
 		}
 	}
 	return Prompt{}, false
 }
 
+func (s *Store) AddSource(rawPath string) (Source, error) {
+	abs, err := expandSourcePath(rawPath)
+	if err != nil {
+		return Source{}, err
+	}
+	if isBlockedSourceDir(abs) {
+		return Source{}, errors.New("folder cannot be a system, home, bundle, or sensitive directory")
+	}
+	fi, err := os.Stat(abs)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return Source{}, errors.New("folder does not exist")
+		}
+		return Source{}, err
+	}
+	if !fi.IsDir() {
+		return Source{}, errors.New("path is not a folder")
+	}
+	s.mu.Lock()
+	if !slices.Contains(s.settings.Sources, abs) {
+		s.settings.Sources = append(s.settings.Sources, abs)
+	}
+	if err := s.saveConfigLocked(); err != nil {
+		s.mu.Unlock()
+		return Source{}, err
+	}
+	s.rescanLocked()
+	s.fingerprint = sourceFingerprint(s.settings.Sources)
+	var found Source
+	for _, src := range s.sources {
+		if src.Path == abs {
+			found = src
+			break
+		}
+	}
+	cb := s.onChange
+	s.mu.Unlock()
+	if cb != nil {
+		go cb()
+	}
+	return found, nil
+}
+
+func (s *Store) RemoveSource(rawPath string) error {
+	abs, err := expandSourcePath(rawPath)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	idx := slices.Index(s.settings.Sources, abs)
+	if idx < 0 {
+		idx = slices.Index(s.settings.Sources, strings.TrimSpace(rawPath))
+	}
+	if idx < 0 {
+		s.mu.Unlock()
+		return os.ErrNotExist
+	}
+	s.settings.Sources = slices.Delete(s.settings.Sources, idx, idx+1)
+	if err := s.saveConfigLocked(); err != nil {
+		s.mu.Unlock()
+		return err
+	}
+	s.rescanLocked()
+	s.fingerprint = sourceFingerprint(s.settings.Sources)
+	cb := s.onChange
+	s.mu.Unlock()
+	if cb != nil {
+		go cb()
+	}
+	return nil
+}
+
 func (s *Store) CreatePrompt(in Prompt) (Prompt, error) {
-	in.Title, in.Content, in.Description = strings.TrimSpace(in.Title), strings.TrimSpace(in.Content), strings.TrimSpace(in.Description)
+	in.Title = strings.TrimSpace(in.Title)
+	in.Content = strings.TrimSpace(in.Content)
 	if in.Title == "" || in.Content == "" {
 		return Prompt{}, errors.New("title and content are required")
 	}
-	now := time.Now().UTC()
-	p := Prompt{
-		ID: newID(), Title: in.Title, Content: in.Content, Description: in.Description,
-		Variables: ExtractVariables(in.Content), Tags: cleanTags(in.Tags), FolderID: strings.TrimSpace(in.FolderID),
-		CreatedAt: now, UpdatedAt: now,
-	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.data.Prompts = append(s.data.Prompts, p)
-	s.index = append(s.index, buildIndex(p))
-	return clonePrompt(p), s.saveAndNotifyLocked()
+	sourceRoot := strings.TrimSpace(in.Source)
+	if sourceRoot == "" {
+		for _, src := range s.sources {
+			if src.Valid {
+				sourceRoot = src.Path
+				break
+			}
+		}
+		if sourceRoot == "" {
+			def := filepath.Join(s.dir, "prompts")
+			if err := os.MkdirAll(def, 0o755); err != nil {
+				s.mu.Unlock()
+				return Prompt{}, err
+			}
+			if !slices.Contains(s.settings.Sources, def) {
+				s.settings.Sources = append(s.settings.Sources, def)
+				_ = s.saveConfigLocked()
+			}
+			sourceRoot = def
+		}
+	} else if !slices.Contains(s.settings.Sources, sourceRoot) {
+		s.mu.Unlock()
+		return Prompt{}, errors.New("source folder is not mounted")
+	}
+	baseName := strings.TrimSpace(in.Slug)
+	if baseName == "" {
+		baseName = in.Title
+	}
+	filePath, slug, err := uniqueMarkdownPath(sourceRoot, strings.TrimSpace(in.Folder), baseName)
+	if err != nil {
+		s.mu.Unlock()
+		return Prompt{}, err
+	}
+	if !safeTarget(sourceRoot, filePath) {
+		s.mu.Unlock()
+		return Prompt{}, errors.New("invalid target path")
+	}
+	raw := formatMarkdownFile(slug, in.Title, in.Description, in.Tags, in.Content, nil)
+	if len(raw) > maxMarkdownBytes {
+		s.mu.Unlock()
+		return Prompt{}, errors.New("prompt exceeds 256 KiB limit")
+	}
+	if err := writeFileAtomic(filePath, raw); err != nil {
+		s.mu.Unlock()
+		return Prompt{}, err
+	}
+	s.rescanLocked()
+	s.fingerprint = sourceFingerprint(s.settings.Sources)
+	id := promptID(filePath)
+	var created Prompt
+	for _, p := range s.prompts {
+		if p.ID == id {
+			created = clonePrompt(p)
+			break
+		}
+	}
+	cb := s.onChange
+	s.mu.Unlock()
+	if cb != nil {
+		go cb()
+	}
+	return created, nil
 }
 
 func (s *Store) UpdatePrompt(id string, in Prompt) (Prompt, error) {
-	in.Title, in.Content, in.Description = strings.TrimSpace(in.Title), strings.TrimSpace(in.Content), strings.TrimSpace(in.Description)
+	in.Title = strings.TrimSpace(in.Title)
+	in.Content = strings.TrimSpace(in.Content)
 	if in.Title == "" || in.Content == "" {
 		return Prompt{}, errors.New("title and content are required")
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	idx := slices.IndexFunc(s.data.Prompts, func(p Prompt) bool { return p.ID == id })
+	idx := slices.IndexFunc(s.prompts, func(p Prompt) bool { return p.ID == id })
 	if idx < 0 {
+		s.mu.Unlock()
 		return Prompt{}, os.ErrNotExist
 	}
-	cur := s.data.Prompts[idx]
-	cur.Title, cur.Content, cur.Description = in.Title, in.Content, in.Description
-	cur.Tags, cur.FolderID = cleanTags(in.Tags), strings.TrimSpace(in.FolderID)
-	cur.Variables, cur.UpdatedAt = ExtractVariables(cur.Content), time.Now().UTC()
-	s.data.Prompts[idx] = cur
-	s.index[idx] = buildIndex(cur)
-	return clonePrompt(cur), s.saveAndNotifyLocked()
+	cur := s.prompts[idx]
+	targetRoot := cur.Source
+	if reqSrc := strings.TrimSpace(in.Source); reqSrc != "" && reqSrc != cur.Source {
+		if !slices.Contains(s.settings.Sources, reqSrc) {
+			s.mu.Unlock()
+			return Prompt{}, errors.New("source folder is not mounted")
+		}
+		targetRoot = reqSrc
+	}
+	targetPath := cur.FilePath
+	targetSlug := cur.Slug
+	moving := targetRoot != cur.Source
+	if moving {
+		var err error
+		targetPath, targetSlug, err = uniqueMarkdownPath(targetRoot, cur.Folder, cur.Slug)
+		if err != nil {
+			s.mu.Unlock()
+			return Prompt{}, err
+		}
+	}
+	if !safeTarget(targetRoot, targetPath) {
+		s.mu.Unlock()
+		return Prompt{}, errors.New("invalid target path")
+	}
+	var extraFM []string
+	if prevRaw, err := os.ReadFile(cur.FilePath); err == nil {
+		extraFM = parseFrontmatter(string(prevRaw)).extraFM
+	}
+	raw := formatMarkdownFile(targetSlug, in.Title, in.Description, in.Tags, in.Content, extraFM)
+	if len(raw) > maxMarkdownBytes {
+		s.mu.Unlock()
+		return Prompt{}, errors.New("prompt exceeds 256 KiB limit")
+	}
+	if err := writeFileAtomic(targetPath, raw); err != nil {
+		s.mu.Unlock()
+		return Prompt{}, err
+	}
+	if moving && targetPath != cur.FilePath && safeTarget(cur.Source, cur.FilePath) {
+		_ = os.Remove(cur.FilePath)
+		if u := s.usage[cur.ID]; u > 0 {
+			s.usage[promptID(targetPath)] = u
+			delete(s.usage, cur.ID)
+			_ = s.saveUsageLocked()
+		}
+	}
+	s.rescanLocked()
+	s.fingerprint = sourceFingerprint(s.settings.Sources)
+	newID := promptID(targetPath)
+	var updated Prompt
+	for _, p := range s.prompts {
+		if p.ID == newID {
+			updated = clonePrompt(p)
+			break
+		}
+	}
+	cb := s.onChange
+	s.mu.Unlock()
+	if cb != nil {
+		go cb()
+	}
+	return updated, nil
 }
 
 func (s *Store) DeletePrompt(id string) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	idx := slices.IndexFunc(s.data.Prompts, func(p Prompt) bool { return p.ID == id })
+	idx := slices.IndexFunc(s.prompts, func(p Prompt) bool { return p.ID == id })
 	if idx < 0 {
+		s.mu.Unlock()
 		return os.ErrNotExist
 	}
-	s.data.Prompts = slices.Delete(s.data.Prompts, idx, idx+1)
-	s.index = slices.Delete(s.index, idx, idx+1)
-	return s.saveAndNotifyLocked()
+	cur := s.prompts[idx]
+	if !slices.Contains(s.settings.Sources, cur.Source) || !safeTarget(cur.Source, cur.FilePath) {
+		s.mu.Unlock()
+		return errors.New("refusing to delete file outside mounted source")
+	}
+	if err := os.Remove(cur.FilePath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		s.mu.Unlock()
+		return err
+	}
+	delete(s.usage, cur.ID)
+	_ = s.saveUsageLocked()
+	s.rescanLocked()
+	s.fingerprint = sourceFingerprint(s.settings.Sources)
+	cb := s.onChange
+	s.mu.Unlock()
+	if cb != nil {
+		go cb()
+	}
+	return nil
 }
 
 func (s *Store) UsePrompt(id string, vars map[string]string) (string, error) {
 	s.mu.Lock()
-	idx := slices.IndexFunc(s.data.Prompts, func(p Prompt) bool { return p.ID == id })
+	idx := slices.IndexFunc(s.prompts, func(p Prompt) bool { return p.ID == id })
 	if idx < 0 {
 		s.mu.Unlock()
 		return "", os.ErrNotExist
 	}
-	s.data.Prompts[idx].UsageCount++
-	content := Render(s.data.Prompts[idx].Content, vars)
-	s.dirty = true
+	s.prompts[idx].UsageCount++
+	s.usage[id] = s.prompts[idx].UsageCount
+	content := Render(s.prompts[idx].Content, vars)
+	s.dirtyUsage = true
 	if s.timer != nil {
 		s.timer.Reset(2 * time.Second)
 	} else {
 		s.timer = time.AfterFunc(2*time.Second, func() {
 			s.mu.Lock()
-			if s.dirty {
-				s.dirty = false
-				_ = s.saveAtomicLocked()
+			if s.dirtyUsage {
+				s.dirtyUsage = false
+				_ = s.saveUsageLocked()
 			}
 			s.mu.Unlock()
 		})
@@ -329,285 +638,99 @@ func (s *Store) UsePrompt(id string, vars map[string]string) (string, error) {
 	return content, nil
 }
 
-func (s *Store) CreateFolder(name string) (Folder, error) {
-	name = strings.TrimSpace(name)
-	if name == "" {
-		return Folder{}, errors.New("folder name is required")
-	}
-	now := time.Now().UTC()
-	f := Folder{ID: newID(), Name: name, CreatedAt: now, UpdatedAt: now}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.data.Folders = append(s.data.Folders, f)
-	return f, s.saveAndNotifyLocked()
-}
-
-func (s *Store) RenameFolder(id, name string) (Folder, error) {
-	name = strings.TrimSpace(name)
-	if name == "" {
-		return Folder{}, errors.New("folder name is required")
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	idx := slices.IndexFunc(s.data.Folders, func(f Folder) bool { return f.ID == id })
-	if idx < 0 {
-		return Folder{}, os.ErrNotExist
-	}
-	s.data.Folders[idx].Name, s.data.Folders[idx].UpdatedAt = name, time.Now().UTC()
-	return s.data.Folders[idx], s.saveAndNotifyLocked()
-}
-
-func (s *Store) DeleteFolder(id string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	idx := slices.IndexFunc(s.data.Folders, func(f Folder) bool { return f.ID == id })
-	if idx < 0 {
-		return os.ErrNotExist
-	}
-	s.data.Folders = slices.Delete(s.data.Folders, idx, idx+1)
-	now := time.Now().UTC()
-	for i := range s.data.Prompts {
-		if s.data.Prompts[i].FolderID == id {
-			s.data.Prompts[i].FolderID, s.data.Prompts[i].UpdatedAt = "", now
-		}
-	}
-	return s.saveAndNotifyLocked()
-}
-
 func (s *Store) UpdateSettings(in Settings) (Settings, error) {
-	in.Shortcut = NormalizeShortcut(in.Shortcut)
-	if in.Theme != "light" && in.Theme != "dark" && in.Theme != "system" {
-		in.Theme = "system"
-	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.data.Settings = in
-	return in, s.saveAndNotifyLocked()
+	next := s.settings
+	next.Shortcut = NormalizeShortcut(in.Shortcut)
+	next.ShortcutEnabled = in.ShortcutEnabled
+	next.AutoPaste = in.AutoPaste
+	next.StartAtLogin = in.StartAtLogin
+	if in.Theme == "light" || in.Theme == "dark" || in.Theme == "system" {
+		next.Theme = in.Theme
+	}
+	s.settings = next
+	s.normalizeSettings()
+	if err := s.saveConfigLocked(); err != nil {
+		s.mu.Unlock()
+		return Settings{}, err
+	}
+	saved := s.cloneSettingsLocked()
+	cb := s.onChange
+	s.mu.Unlock()
+	if cb != nil {
+		go cb()
+	}
+	return saved, nil
 }
 
-func ExtractVariables(content string) []string {
-	vars := []string{}
-	for i := 0; i < len(content); i++ {
-		if content[i] != '{' {
-			continue
-		}
-		end := strings.IndexByte(content[i+1:], '}')
-		if end < 0 {
-			break
-		}
-		raw := content[i+1 : i+1+end]
-		if strings.ContainsAny(raw, "{\r\n") {
-			continue
-		}
-		if name := strings.TrimSpace(raw); name != "" && !slices.Contains(vars, name) {
-			vars = append(vars, name)
-		}
-		i += end + 1
+func (s *Store) normalizeSettings() {
+	if s.settings.Theme != "light" && s.settings.Theme != "dark" && s.settings.Theme != "system" {
+		s.settings.Theme = "system"
 	}
-	return vars
-}
-
-func Render(content string, vars map[string]string) string {
-	if len(vars) == 0 {
-		return content
-	}
-	var b strings.Builder
-	b.Grow(len(content))
-	for i := 0; i < len(content); i++ {
-		if content[i] == '{' {
-			if end := strings.IndexByte(content[i+1:], '}'); end >= 0 {
-				raw := content[i+1 : i+1+end]
-				if !strings.ContainsAny(raw, "{\r\n") {
-					if val, ok := vars[strings.TrimSpace(raw)]; ok && val != "" {
-						b.WriteString(val)
-						i += end + 1
-						continue
-					}
-				}
-			}
-		}
-		b.WriteByte(content[i])
-	}
-	return b.String()
-}
-
-func NormalizeShortcut(raw string) string {
-	var out []string
-	for _, p := range strings.Split(strings.TrimSpace(raw), "+") {
-		p = strings.TrimSpace(p)
-		if p == "" {
-			continue
-		}
-		switch strings.ToLower(p) {
-		case "commandorcontrol", "cmdorctrl":
-			out = append(out, "CmdOrCtrl")
-		case "cmd", "command", "meta":
-			out = append(out, "Cmd")
-		case "ctrl", "control":
-			out = append(out, "Ctrl")
-		case "alt", "option":
-			out = append(out, "Alt")
-		case "shift":
-			out = append(out, "Shift")
-		default:
-			if len(p) == 1 {
-				out = append(out, strings.ToUpper(p))
-			} else {
-				out = append(out, p)
-			}
-		}
-	}
-	return strings.Join(out, "+")
-}
-
-func (s *Store) migrateLegacy() bool {
-	found := false
-	read := func(rel string, dst any) {
-		if raw, err := os.ReadFile(filepath.Join(s.dir, rel)); err == nil && json.Unmarshal(raw, dst) == nil {
-			found = true
-		}
-	}
-	read("prompts-data/prompts.json", &s.data.Prompts)
-	read("prompts-data/folders.json", &s.data.Folders)
-	var legacy struct {
-		GlobalShortcut struct {
-			QuickPicker string `json:"quickPicker"`
-			Enabled     *bool  `json:"enabled"`
-		} `json:"globalShortcut"`
-		Appearance struct{ Theme string `json:"theme"` }        `json:"appearance"`
-		General    struct{ StartAtLogin bool `json:"startAtLogin"` } `json:"general"`
-	}
-	if raw, err := os.ReadFile(filepath.Join(s.dir, "prompts", "settings.json")); err == nil && json.Unmarshal(raw, &legacy) == nil {
-		found = true
-		if legacy.GlobalShortcut.QuickPicker != "" {
-			s.data.Settings.Shortcut = NormalizeShortcut(legacy.GlobalShortcut.QuickPicker)
-		}
-		if legacy.GlobalShortcut.Enabled != nil {
-			s.data.Settings.ShortcutEnabled = *legacy.GlobalShortcut.Enabled
-		}
-		if legacy.Appearance.Theme != "" {
-			s.data.Settings.Theme = legacy.Appearance.Theme
-		}
-		s.data.Settings.StartAtLogin = legacy.General.StartAtLogin
-	}
-	return found
-}
-
-func (s *Store) normalize() {
-	if s.data.Prompts == nil {
-		s.data.Prompts = []Prompt{}
-	}
-	if s.data.Folders == nil {
-		s.data.Folders = []Folder{}
-	}
-	for i := range s.data.Prompts {
-		if s.data.Prompts[i].ID == "" {
-			s.data.Prompts[i].ID = newID()
-		}
-		s.data.Prompts[i].Tags = cleanTags(s.data.Prompts[i].Tags)
-		s.data.Prompts[i].Variables = ExtractVariables(s.data.Prompts[i].Content)
-	}
-	if s.data.Settings.Theme != "light" && s.data.Settings.Theme != "dark" && s.data.Settings.Theme != "system" {
-		s.data.Settings.Theme = "system"
-	}
-	if s.data.Settings.Shortcut == "" && s.data.Settings.ShortcutEnabled {
-		s.data.Settings.Shortcut = DefaultSettings().Shortcut
+	if s.settings.Shortcut == "" && s.settings.ShortcutEnabled {
+		s.settings.Shortcut = DefaultSettings().Shortcut
 	} else {
-		s.data.Settings.Shortcut = NormalizeShortcut(s.data.Settings.Shortcut)
+		s.settings.Shortcut = NormalizeShortcut(s.settings.Shortcut)
 	}
+	clean := make([]string, 0, len(s.settings.Sources))
+	for _, raw := range s.settings.Sources {
+		if abs, err := expandSourcePath(raw); err == nil && !slices.Contains(clean, abs) {
+			clean = append(clean, abs)
+		}
+	}
+	s.settings.Sources = clean
 }
 
-func (s *Store) rebuildIndex() {
-	s.index = make([]indexedPrompt, len(s.data.Prompts))
-	for i, p := range s.data.Prompts {
+func (s *Store) rescanLocked() {
+	names := sourceDisplayNames(s.settings.Sources)
+	sources := make([]Source, 0, len(s.settings.Sources))
+	prompts := make([]Prompt, 0, 64)
+	seen := map[string]bool{}
+	for _, root := range s.settings.Sources {
+		items, ok := scanSource(root, s.usage)
+		count := 0
+		for _, p := range items {
+			if seen[p.ID] {
+				continue
+			}
+			seen[p.ID] = true
+			prompts = append(prompts, p)
+			count++
+		}
+		sources = append(sources, Source{Path: root, Name: names[root], Count: count, Valid: ok})
+	}
+	slices.SortFunc(prompts, func(a, b Prompt) int {
+		if a.UsageCount != b.UsageCount {
+			return b.UsageCount - a.UsageCount
+		}
+		if !a.UpdatedAt.Equal(b.UpdatedAt) {
+			if a.UpdatedAt.After(b.UpdatedAt) {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(a.Slug, b.Slug)
+	})
+	s.sources = sources
+	s.prompts = prompts
+	s.index = make([]indexedPrompt, len(prompts))
+	for i, p := range prompts {
 		s.index[i] = buildIndex(p)
 	}
 }
 
-func buildIndex(p Prompt) indexedPrompt {
-	title, content, desc := strings.ToLower(p.Title), strings.ToLower(p.Content), strings.ToLower(p.Description)
-	tags := make([]string, len(p.Tags))
-	for i, t := range p.Tags {
-		tags[i] = strings.ToLower(t)
-	}
-	var b strings.Builder
-	b.Grow(len(title) + len(desc) + len(content) + len(tags)*12 + 4)
-	b.WriteString(title)
-	b.WriteByte(0)
-	b.WriteString(desc)
-	for _, t := range tags {
-		b.WriteByte(0)
-		b.WriteString(t)
-	}
-	b.WriteByte(0)
-	b.WriteString(content)
-	return indexedPrompt{haystack: b.String(), title: title, content: content, desc: desc, tags: tags}
-}
-
-func (s *Store) saveAndNotifyLocked() error {
-	if s.timer != nil {
-		s.timer.Stop()
-		s.timer = nil
-	}
-	s.dirty = false
-	if err := s.saveAtomicLocked(); err != nil {
-		return err
-	}
-	if cb := s.onChange; cb != nil {
-		go cb()
-	}
-	return nil
-}
-
-func (s *Store) saveAtomicLocked() error {
-	raw, err := json.MarshalIndent(s.data, "", "  ")
+func (s *Store) saveConfigLocked() error {
+	raw, err := json.MarshalIndent(s.settings, "", "  ")
 	if err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(s.dir, "data-*.tmp")
+	return writeFileAtomic(s.configPath, raw)
+}
+
+func (s *Store) saveUsageLocked() error {
+	raw, err := json.MarshalIndent(s.usage, "", "  ")
 	if err != nil {
 		return err
 	}
-	tmpPath := tmp.Name()
-	if _, err := tmp.Write(raw); err == nil {
-		err = tmp.Sync()
-	}
-	closeErr := tmp.Close()
-	if err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		os.Remove(tmpPath)
-		return err
-	}
-	if err := os.Rename(tmpPath, s.path); err != nil {
-		os.Remove(tmpPath)
-		return err
-	}
-	return nil
-}
-
-func cleanTags(in []string) []string {
-	out := make([]string, 0, len(in))
-	for _, t := range in {
-		if t = strings.TrimSpace(t); t != "" && !slices.Contains(out, t) {
-			out = append(out, t)
-		}
-	}
-	return out
-}
-
-func clonePrompt(p Prompt) Prompt {
-	p.Variables = slices.Clone(p.Variables)
-	p.Tags = slices.Clone(p.Tags)
-	return p
-}
-
-func newID() string {
-	var b [16]byte
-	_, _ = rand.Read(b[:])
-	b[6] = (b[6] & 0x0f) | 0x40
-	b[8] = (b[8] & 0x3f) | 0x80
-	s := hex.EncodeToString(b[:])
-	return s[0:8] + "-" + s[8:12] + "-" + s[12:16] + "-" + s[16:20] + "-" + s[20:32]
+	return writeFileAtomic(s.usagePath, raw)
 }

@@ -5,8 +5,11 @@ package gui
 import (
 	_ "embed"
 	"errors"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -29,6 +32,8 @@ type host struct {
 	app      *application.App
 	store    *store.Store
 	mu       sync.Mutex
+	pasteMu  sync.Mutex
+	pasteSeq atomic.Uint64
 	mainWin  *application.WebviewWindow
 	picker   *application.WebviewWindow
 	shortcut string
@@ -40,7 +45,7 @@ func Run(st *store.Store, version string) error {
 	handler := api.New(st, h, assets.FS, version)
 	h.app = application.New(application.Options{
 		Name:        "Prompts",
-		Description: "System-level prompt manager",
+		Description: "System-level prompt launcher",
 		Icon:        appIcon,
 		Assets:      application.AssetOptions{Handler: handler},
 		Mac: application.MacOptions{
@@ -94,7 +99,7 @@ func (h *host) setupTray() {
 	menu := h.app.NewMenu()
 	menu.Add("Quick Picker").OnClick(func(*application.Context) { h.togglePicker() })
 	menu.Add("Open Prompts").OnClick(func(*application.Context) { h.showMain() })
-	menu.Add("Open Data Folder").OnClick(func(*application.Context) { _ = h.OpenDataDir(h.store.Dir()) })
+	menu.Add("Open Config Folder").OnClick(func(*application.Context) { _ = h.OpenDataDir(h.store.Dir()) })
 	menu.AddSeparator()
 	menu.Add("Quit").OnClick(func(*application.Context) { h.app.Quit() })
 
@@ -155,14 +160,14 @@ func (h *host) ensurePicker() *application.WebviewWindow {
 		Title:           "Quick Picker",
 		URL:             "/picker.html",
 		Width:           580,
-		Height:          380,
+		Height:          400,
 		MinWidth:        440,
-		MinHeight:       200,
+		MinHeight:       220,
 		Frameless:       true,
 		AlwaysOnTop:     true,
 		Hidden:          true,
 		HideOnFocusLost: true,
-		HideOnEscape:    true,
+		HideOnEscape:    false,
 		InitialPosition: application.WindowCentered,
 		Mac: application.MacWindow{
 			CornerRadius: 12,
@@ -177,7 +182,11 @@ func (h *host) ensurePicker() *application.WebviewWindow {
 	w := h.app.Window.NewWithOptions(opts)
 	w.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
 		e.Cancel()
+		clearFrontApp()
 		w.Hide()
+	})
+	w.OnWindowEvent(events.Common.WindowLostFocus, func(*application.WindowEvent) {
+		clearFrontApp()
 	})
 	h.picker = w
 	return w
@@ -190,9 +199,11 @@ func (h *host) togglePicker() {
 	application.InvokeAsync(func() {
 		w := h.ensurePicker()
 		if w.IsVisible() {
+			restoreFrontApp()
 			w.Hide()
 			return
 		}
+		rememberFrontApp()
 		w.Show()
 		w.Focus()
 		w.ExecJS("window.promptsPickerWake && window.promptsPickerWake()")
@@ -218,6 +229,11 @@ func (h *host) notifyChanged() {
 
 func (h *host) IsDesktop() bool { return true }
 
+func (h *host) ReadClipboard() string {
+	text, _ := h.app.Clipboard.Text()
+	return text
+}
+
 func (h *host) Copy(text string) error {
 	if !h.app.Clipboard.SetText(text) {
 		return errors.New("clipboard copy failed")
@@ -225,11 +241,59 @@ func (h *host) Copy(text string) error {
 	return nil
 }
 
+func (h *host) Paste(text string) (bool, bool, error) {
+	h.pasteMu.Lock()
+	defer h.pasteMu.Unlock()
+	seq := h.pasteSeq.Add(1)
+	prevClip, hadPrev := h.app.Clipboard.Text()
+	if !h.app.Clipboard.SetText(text) {
+		return false, false, errors.New("clipboard copy failed")
+	}
+	canPaste := runtime.GOOS == "darwin" && axTrusted(false)
+	needsAX := runtime.GOOS == "darwin" && !canPaste
+	if !h.started.Load() {
+		return false, needsAX, nil
+	}
+	restoredCh := make(chan bool, 1)
+	application.InvokeAsync(func() {
+		restored := restoreFrontApp()
+		h.mu.Lock()
+		p := h.picker
+		h.mu.Unlock()
+		if p != nil {
+			p.Hide()
+		}
+		restoredCh <- restored
+	})
+	restored := <-restoredCh
+	if !canPaste || !restored {
+		return false, needsAX, nil
+	}
+	go func() {
+		time.Sleep(110 * time.Millisecond)
+		if h.pasteSeq.Load() != seq {
+			return
+		}
+		sendCmdV()
+		if hadPrev && prevClip != text {
+			time.Sleep(350 * time.Millisecond)
+			if h.pasteSeq.Load() != seq {
+				return
+			}
+			if cur, ok := h.app.Clipboard.Text(); ok && cur == text {
+				h.app.Clipboard.SetText(prevClip)
+			}
+		}
+	}()
+	return true, false, nil
+}
+
 func (h *host) HidePicker() {
 	if !h.started.Load() {
 		return
 	}
 	application.InvokeAsync(func() {
+		restoreFrontApp()
 		h.mu.Lock()
 		p := h.picker
 		h.mu.Unlock()
@@ -239,15 +303,71 @@ func (h *host) HidePicker() {
 	})
 }
 
+func (h *host) AccessibilityTrusted() bool {
+	return axTrusted(false)
+}
+
+func (h *host) PromptAccessibility() bool {
+	return axTrusted(true)
+}
+
+func (h *host) PickSourceDir() (string, error) {
+	if !h.started.Load() {
+		return "", errors.New("app not ready")
+	}
+	dialog := h.app.Dialog.OpenFile().
+		SetTitle("Add Prompt Folder").
+		CanChooseDirectories(true).
+		CanChooseFiles(false).
+		ShowHiddenFiles(true)
+	h.mu.Lock()
+	m := h.mainWin
+	h.mu.Unlock()
+	if m != nil {
+		dialog.AttachToWindow(m)
+	}
+	return dialog.PromptForSingleSelection()
+}
+
 func (h *host) OpenDataDir(dir string) error {
+	fi, err := os.Stat(dir)
+	if err != nil || !fi.IsDir() {
+		return errors.New("path is not a directory")
+	}
 	switch runtime.GOOS {
 	case "darwin":
-		return exec.Command("open", dir).Start()
+		ext := strings.ToLower(filepath.Ext(dir))
+		switch ext {
+		case ".app", ".bundle", ".pkg", ".framework", ".plugin", ".prefpane", ".kext":
+			return errors.New("refusing to open bundle")
+		}
+		return exec.Command("open", "-a", "Finder", "--", dir).Start()
 	case "windows":
 		return exec.Command("explorer", dir).Start()
 	default:
 		return exec.Command("xdg-open", dir).Start()
 	}
+}
+
+func (h *host) ApplyShortcut(shortcut string, enabled bool) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	prev := h.shortcut
+	if prev != "" {
+		_ = h.app.GlobalShortcut.Unregister(prev)
+		h.shortcut = ""
+	}
+	if !enabled || shortcut == "" {
+		return nil
+	}
+	if err := h.app.GlobalShortcut.Register(shortcut, h.togglePicker); err != nil {
+		if prev != "" && h.app.GlobalShortcut.Register(prev, h.togglePicker) == nil {
+			h.shortcut = prev
+		}
+		return err
+	}
+	h.shortcut = shortcut
+	return nil
 }
 
 func (h *host) ApplyTheme(theme string) {
@@ -280,25 +400,4 @@ func themeBG(theme string) (application.RGBA, bool) {
 	default:
 		return application.RGBA{}, false
 	}
-}
-
-func (h *host) ApplyShortcut(shortcut string, enabled bool) error {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	prev := h.shortcut
-	if prev != "" {
-		_ = h.app.GlobalShortcut.Unregister(prev)
-		h.shortcut = ""
-	}
-	if !enabled || shortcut == "" {
-		return nil
-	}
-	if err := h.app.GlobalShortcut.Register(shortcut, h.togglePicker); err != nil {
-		if prev != "" && h.app.GlobalShortcut.Register(prev, h.togglePicker) == nil {
-			h.shortcut = prev
-		}
-		return err
-	}
-	h.shortcut = shortcut
-	return nil
 }

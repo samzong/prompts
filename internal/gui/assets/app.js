@@ -1,13 +1,13 @@
 const state = {
-  prompts: [], folders: [],
-  settings: { shortcut: "CmdOrCtrl+Shift+P", shortcutEnabled: true, theme: "system", startAtLogin: false },
-  version: "", dataDir: "", desktop: false,
-  view: "list", folderId: "", tag: "", query: "", selectedId: "", editingId: "",
+  prompts: [], sources: [],
+  settings: { sources: [], shortcut: "CmdOrCtrl+Shift+P", shortcutEnabled: true, autoPaste: true, theme: "system", startAtLogin: false },
+  version: "", dataDir: "", desktop: false, platform: "", axTrusted: false,
+  view: "list", source: "", tag: "", query: "", selectedId: "", editingId: "",
   varValues: Object.create(null), copiedKey: "",
 };
 
 function mountStaticIcons() {
-  $("#btnAddFolder").replaceChildren(icon("plus", 14));
+  $("#btnAddSource").replaceChildren(icon("plus", 14));
   $("#btnSettings").replaceChildren(icon("sliders", 15), el("span", { class: "nav-item-text" }, "Settings"));
   $("#btnBack").replaceChildren(icon("back", 14), "Back");
   $("#searchIcon").replaceChildren(icon("search", 14));
@@ -38,8 +38,9 @@ async function copyPrompt(id, variables, key) {
 async function reload(preserveEditor = false) {
   const data = await api("GET", "/api/state");
   Object.assign(state, {
-    prompts: data.prompts || [], folders: data.folders || [],
-    settings: data.settings || state.settings, version: data.version || "", dataDir: data.dataDir || "", desktop: !!data.desktop,
+    prompts: data.prompts || [], sources: data.sources || [],
+    settings: data.settings || state.settings, version: data.version || "", dataDir: data.dataDir || "",
+    desktop: !!data.desktop, platform: data.platform || "", axTrusted: !!data.accessibilityTrusted,
   });
   document.documentElement.classList.toggle("desktop-mac", state.desktop && IS_MAC);
   if (state.desktop && !window._wailsRuntimeLoaded) {
@@ -56,19 +57,21 @@ function filteredPrompts() {
   const q = state.query.trim().toLowerCase();
   return state.prompts
     .filter((p) => {
-      if (state.folderId && p.folderId !== state.folderId) return false;
+      if (state.source && p.source !== state.source) return false;
       if (state.tag && !(p.tags || []).includes(state.tag)) return false;
       if (!q) return true;
-      return p.title.toLowerCase().includes(q) || p.content.toLowerCase().includes(q) ||
-        (p.description || "").toLowerCase().includes(q) || (p.tags || []).some((t) => t.toLowerCase().includes(q));
+      return (p.slug || "").toLowerCase().includes(q) || p.title.toLowerCase().includes(q) ||
+        p.content.toLowerCase().includes(q) || (p.description || "").toLowerCase().includes(q) ||
+        (p.tags || []).some((t) => t.toLowerCase().includes(q));
     })
-    .sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt));
+    .sort((a, b) => (b.usageCount || 0) - (a.usageCount || 0) || new Date(b.updatedAt) - new Date(a.updatedAt));
 }
 
-function promptNameDialog(title, initial, onSave) {
+function promptPathDialog(title, placeholder, onSave) {
   const dlg = $("#nameDialog"), input = $("#nameDialogInput");
   $("#nameDialogTitle").textContent = title;
-  input.value = initial || "";
+  input.value = "";
+  input.placeholder = placeholder || "";
   $("#nameForm").onsubmit = async (e) => {
     e.preventDefault();
     const v = input.value.trim();
@@ -78,7 +81,6 @@ function promptNameDialog(title, initial, onSave) {
   };
   dlg.showModal();
   input.focus();
-  input.select();
 }
 
 function confirmDelete(title, message, onConfirm) {
@@ -93,36 +95,58 @@ function confirmDelete(title, message, onConfirm) {
   dlg.showModal();
 }
 
-function navRow(icName, label, count, active, onClick, onRename, onDelete) {
+async function addSourceFolder() {
+  if (state.desktop) {
+    try {
+      const res = await api("POST", "/api/sources/pick");
+      if (res) { toast(`Mounted ${res.name}`); await reload(); }
+    } catch (err) { toast(err.message, true); }
+    return;
+  }
+  promptPathDialog("Add Prompt Folder", "~/.agents/commands", async (path) => {
+    const res = await api("POST", "/api/sources", { path });
+    toast(`Mounted ${res.name}`);
+  });
+}
+
+function navRow(icName, label, count, active, onClick, actions) {
   return el("div", { class: `nav-item${active ? " active" : ""}`, onclick: onClick },
     icon(icName, 14),
     el("span", { class: "nav-item-text" }, label),
-    (onRename || onDelete) && el("span", { class: "nav-item-actions" },
-      onRename && btn(null, "icon-btn", (e) => { e.stopPropagation(); onRename(); }, { title: "Rename" }, "edit"),
-      onDelete && btn(null, "icon-btn danger-txt", (e) => { e.stopPropagation(); onDelete(); }, { title: "Delete" }, "trash")
-    ),
+    actions && actions.length > 0 && el("span", { class: "nav-item-actions" }, ...actions),
     el("span", { class: "nav-count" }, count)
   );
 }
 
 function renderSidebar() {
   $("#navBase").replaceChildren(
-    navRow("layers", "All Prompts", state.prompts.length, state.view === "list" && !state.folderId && !state.tag, () => {
-      state.view = "list"; state.folderId = ""; state.tag = ""; render();
+    navRow("layers", "All Prompts", state.prompts.length, state.view === "list" && !state.source && !state.tag, () => {
+      state.view = "list"; state.source = ""; state.tag = ""; render();
     })
   );
 
-  $("#navFolders").replaceChildren(
-    ...(state.folders.length
-      ? state.folders.map((f) => {
-          const n = state.prompts.filter((p) => p.folderId === f.id).length;
-          return navRow("folder", f.name, n, state.view === "list" && state.folderId === f.id,
-            () => { state.view = "list"; state.folderId = f.id; state.tag = ""; render(); },
-            () => promptNameDialog("Rename Folder", f.name, (name) => api("PUT", `/api/folders/${encodeURIComponent(f.id)}`, { name })),
-            () => confirmDelete("Delete Folder", `Remove folder "${f.name}"? Prompts stay in All Prompts.`, async () => {
-              await api("DELETE", `/api/folders/${encodeURIComponent(f.id)}`);
-              if (state.folderId === f.id) state.folderId = "";
-            })
+  $("#btnAddSource").hidden = !state.desktop;
+  $("#navSources").replaceChildren(
+    ...(state.sources.length
+      ? state.sources.map((src) => {
+          const rowActions = state.desktop
+            ? [
+                btn(null, "icon-btn", (e) => {
+                  e.stopPropagation();
+                  api("POST", "/api/open-data-dir", { path: src.path }).catch((err) => toast(err.message, true));
+                }, { title: "Open in Finder" }, "folderOpen"),
+                btn(null, "icon-btn danger-txt", (e) => {
+                  e.stopPropagation();
+                  confirmDelete("Unmount Folder", `Remove "${src.name}" from Prompts? Markdown files on disk are not deleted.`, async () => {
+                    await api("DELETE", "/api/sources", { path: src.path });
+                    if (state.source === src.path) state.source = "";
+                  });
+                }, { title: "Unmount" }, "close"),
+              ]
+            : [];
+          return navRow("folder", src.name, src.count, state.view === "list" && state.source === src.path,
+            () => { state.view = "list"; state.source = src.path; state.tag = ""; render(); },
+            rowActions
           );
         })
       : [el("div", { class: "nav-empty" }, "No folders")])
@@ -137,7 +161,7 @@ function renderSidebar() {
     ...(tagEntries.length
       ? tagEntries.map(([name, count]) =>
           navRow("hash", name, count, state.view === "list" && state.tag === name,
-            () => { state.view = "list"; state.folderId = ""; state.tag = state.tag === name ? "" : name; render(); }
+            () => { state.view = "list"; state.source = ""; state.tag = state.tag === name ? "" : name; render(); }
           )
         )
       : [el("div", { class: "nav-empty" }, "No tags")])
@@ -148,26 +172,28 @@ function renderSidebar() {
 
 function renderList() {
   const items = filteredPrompts();
-  const folderMap = new Map(state.folders.map((f) => [f.id, f.name]));
+  const sourceMap = new Map(state.sources.map((s) => [s.path, s.name]));
+  const multiSource = state.sources.length > 1;
   if (items.length === 0) {
-    const filtered = !!(state.query || state.folderId || state.tag);
+    const filtered = !!(state.query || state.source || state.tag);
     return el("div", { class: "empty" },
       el("div", { class: "empty-ic" }, icon(filtered ? "search" : "prompt", 20)),
-      el("p", { class: "empty-title" }, filtered ? "No matching prompts" : "Your prompt library is empty"),
-      el("p", { class: "empty-sub" }, filtered ? "Try a different keyword or clear the active filter." : "Create a reusable prompt template with {variables}."),
+      el("p", { class: "empty-title" }, filtered ? "No matching prompts" : "No Markdown prompts found"),
+      el("p", { class: "empty-sub" }, filtered ? "Try another keyword or clear the active filter." : "Create a prompt or mount a folder like ~/.agents/commands."),
       !filtered && btn("Create First Prompt", "btn primary", () => { state.editingId = ""; state.view = "editor"; render(); }, null, "plus")
     );
   }
   return el("div", { class: "prompt-list" }, ...items.map((p) => {
     const copied = state.copiedKey === p.id;
-    const folderName = p.folderId ? folderMap.get(p.folderId) : "";
-    const hasMeta = !!(folderName || (p.tags && p.tags.length) || p.variables?.length);
+    const srcLabel = multiSource ? sourceMap.get(p.source) : "";
+    const locLabel = p.folder ? (srcLabel ? `${srcLabel}/${p.folder}` : p.folder) : srcLabel;
+    const hasMeta = !!(locLabel || (p.tags && p.tags.length) || p.variables?.length);
     return el("div", { class: "card", onclick: () => { state.selectedId = p.id; state.varValues = Object.create(null); state.view = "detail"; render(); } },
       el("div", { class: "card-main" },
         el("div", { class: "card-head" }, el("div", { class: "card-title" }, p.title)),
         el("p", { class: "card-snippet" }, p.description || p.content),
         hasMeta && el("div", { class: "card-meta" },
-          folderName && el("span", { class: "pill" }, icon("folder", 12), folderName),
+          locLabel && el("span", { class: "pill" }, icon("folder", 12), locLabel),
           ...(p.tags || []).slice(0, 3).map((t) => el("span", { class: "pill" }, `#${t}`)),
           p.variables?.length > 0 && el("span", { class: "pill var" }, icon("braces", 12), `${p.variables.length}`)
         )
@@ -177,7 +203,7 @@ function renderList() {
         btn(null, "icon-btn", (e) => { e.stopPropagation(); state.editingId = p.id; state.view = "editor"; render(); }, { title: "Edit" }, "edit"),
         btn(null, "icon-btn danger-txt", (e) => {
           e.stopPropagation();
-          confirmDelete("Delete Prompt", `Delete "${p.title}"?`, () => api("DELETE", `/api/prompts/${encodeURIComponent(p.id)}`));
+          confirmDelete("Delete Markdown File", `Delete "${p.relPath}" from disk?`, () => api("DELETE", `/api/prompts/${encodeURIComponent(p.id)}`));
         }, { title: "Delete" }, "trash")
       )
     );
@@ -188,16 +214,16 @@ function renderDetail() {
   const p = state.prompts.find((x) => x.id === state.selectedId);
   if (!p) { state.view = "list"; return renderList(); }
   const vars = p.variables || [];
-  const folder = state.folders.find((f) => f.id === p.folderId);
+  const src = state.sources.find((s) => s.path === p.source);
   const rawBox = el("pre", { class: "code-box" });
   rawBox.append(highlightedNodes(p.content));
   const processedBox = el("pre", { class: "code-box" }, substituteVars(p.content, state.varValues));
   const rawCopied = state.copiedKey === `${p.id}:raw`;
   const fillCopied = state.copiedKey === `${p.id}:fill`;
 
-  const hasMeta = !!(folder || (p.tags && p.tags.length) || vars.length);
-  const meta = hasMeta && el("div", { class: "detail-meta" },
-    folder && el("span", { class: "pill" }, icon("folder", 12), folder.name),
+  const meta = el("div", { class: "detail-meta" },
+    src && el("span", { class: "pill" }, icon("folder", 12), src.name),
+    el("span", { class: "pill mono-pill" }, p.relPath),
     ...(p.tags || []).map((t) => el("span", { class: "pill" }, `#${t}`)),
     vars.length > 0 && el("span", { class: "pill var" }, icon("braces", 12), `${vars.length} ${vars.length === 1 ? "variable" : "variables"}`)
   );
@@ -209,7 +235,7 @@ function renderDetail() {
       el("div", { class: "card-actions", style: "opacity:1" },
         btn(rawCopied ? "Copied" : "Copy Raw", rawCls, () => copyPrompt(p.id, null, `${p.id}:raw`), { "data-copy-key": `${p.id}:raw`, "data-copy-label": "Copy Raw", "data-copy-primary": vars.length === 0 ? "1" : "0" }, rawCopied ? "check" : "copy"),
         btn("Edit", "btn sm", () => { state.editingId = p.id; state.view = "editor"; render(); }, null, "edit"),
-        btn(null, "icon-btn danger-txt", () => confirmDelete("Delete Prompt", `Delete "${p.title}"?`, async () => {
+        btn(null, "icon-btn danger-txt", () => confirmDelete("Delete Markdown File", `Delete "${p.relPath}" from disk?`, async () => {
           await api("DELETE", `/api/prompts/${encodeURIComponent(p.id)}`);
           state.view = "list";
         }), { title: "Delete" }, "trash")
@@ -245,13 +271,13 @@ function render() {
   $("#btnBack").hidden = isList;
   $("#searchWrap").hidden = !isList;
   $("#btnNewPrompt").hidden = !isList;
-  const folder = state.folders.find((f) => f.id === state.folderId);
+  const src = state.sources.find((s) => s.path === state.source);
   $("#viewTitle").textContent =
     state.view === "settings" ? "Settings"
       : state.view === "editor" ? (state.editingId ? "Edit Prompt" : "New Prompt")
         : state.view === "detail" ? (state.prompts.find((p) => p.id === state.selectedId)?.title || "Prompt")
-          : folder ? folder.name : state.tag ? `#${state.tag}` : "All Prompts";
-  const actions = { render, reload };
+          : src ? src.name : state.tag ? `#${state.tag}` : "All Prompts";
+  const actions = { render, reload, addSourceFolder, confirmDelete };
   $("#main").replaceChildren(
     state.view === "detail" ? renderDetail()
       : state.view === "editor" ? renderEditor(state, actions)
@@ -263,7 +289,7 @@ function render() {
 $("#btnBack").onclick = () => { state.view = "list"; render(); };
 $("#btnNewPrompt").onclick = () => { state.editingId = ""; state.view = "editor"; render(); };
 $("#btnSettings").onclick = () => { state.view = "settings"; render(); };
-$("#btnAddFolder").onclick = () => promptNameDialog("New Folder", "", (name) => api("POST", "/api/folders", { name }));
+$("#btnAddSource").onclick = addSourceFolder;
 $("#nameDialogCancel").onclick = () => $("#nameDialog").close();
 $("#confirmCancel").onclick = () => $("#confirmDialog").close();
 $("#searchInput").oninput = (e) => { state.query = e.target.value; render(); };

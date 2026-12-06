@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -13,30 +12,26 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/samzong/prompts/internal/autostart"
 	"github.com/samzong/prompts/internal/store"
 )
-
-const releaseAPI = "https://api.github.com/repos/samzong/prompts/releases/latest"
 
 type Host interface {
 	IsDesktop() bool
 	Copy(text string) error
 	HidePicker()
 	OpenDataDir(dir string) error
-	OpenURL(rawURL string) error
 	ApplyShortcut(shortcut string, enabled bool) error
+	ApplyTheme(theme string)
 }
 
 type Server struct {
-	store       *store.Store
-	host        Host
-	version     string
-	releaseURL  string
-	extraHosts  map[string]bool
-	mux         *http.ServeMux
+	store      *store.Store
+	host       Host
+	version    string
+	extraHosts map[string]bool
+	mux        *http.ServeMux
 }
 
 func New(st *store.Store, host Host, assets fs.FS, version string, allowedHosts ...string) http.Handler {
@@ -46,7 +41,7 @@ func New(st *store.Store, host Host, assets fs.FS, version string, allowedHosts 
 			extra[h] = true
 		}
 	}
-	s := &Server{store: st, host: host, version: version, releaseURL: releaseAPI, extraHosts: extra, mux: http.NewServeMux()}
+	s := &Server{store: st, host: host, version: version, extraHosts: extra, mux: http.NewServeMux()}
 	s.routes(assets)
 	return http.HandlerFunc(s.serve)
 }
@@ -86,19 +81,14 @@ func (s *Server) routes(assets fs.FS) {
 	s.mux.HandleFunc("POST /api/folders", s.handleNamed(http.StatusCreated, func(_ string, n string) (any, error) { return s.store.CreateFolder(n) }))
 	s.mux.HandleFunc("PUT /api/folders/{id}", s.handleNamed(http.StatusOK, func(id, n string) (any, error) { return s.store.RenameFolder(id, n) }))
 	s.mux.HandleFunc("DELETE /api/folders/{id}", s.handleDelete(s.store.DeleteFolder))
-	s.mux.HandleFunc("POST /api/tags", s.handleNamed(http.StatusCreated, func(_ string, n string) (any, error) { return s.store.CreateTag(n) }))
-	s.mux.HandleFunc("PUT /api/tags/{id}", s.handleNamed(http.StatusOK, func(id, n string) (any, error) { return s.store.RenameTag(id, n) }))
-	s.mux.HandleFunc("DELETE /api/tags/{id}", s.handleDelete(s.store.DeleteTag))
 	s.mux.HandleFunc("PUT /api/settings", s.updateSettings)
 	s.mux.HandleFunc("POST /api/open-data-dir", s.openDataDir)
-	s.mux.HandleFunc("POST /api/open-url", s.openURL)
 	s.mux.HandleFunc("POST /api/picker/hide", func(w http.ResponseWriter, _ *http.Request) {
 		if s.host != nil {
 			s.host.HidePicker()
 		}
 		w.WriteHeader(http.StatusNoContent)
 	})
-	s.mux.HandleFunc("GET /api/update", s.checkUpdate)
 	if assets != nil {
 		s.mux.Handle("/", http.FileServerFS(assets))
 	}
@@ -215,6 +205,9 @@ func (s *Server) updateSettings(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	if s.host != nil && saved.Theme != prev.Theme {
+		s.host.ApplyTheme(saved.Theme)
+	}
 	writeJSON(w, http.StatusOK, saved)
 }
 
@@ -228,91 +221,6 @@ func (s *Server) openDataDir(w http.ResponseWriter, _ *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
-}
-
-func (s *Server) openURL(w http.ResponseWriter, r *http.Request) {
-	var req struct{ URL string `json:"url"` }
-	if !decodeJSON(w, r, &req) {
-		return
-	}
-	clean, ok := validateWebURL(req.URL)
-	if !ok {
-		writeErr(w, http.StatusBadRequest, "invalid url")
-		return
-	}
-	if s.host == nil {
-		writeErr(w, http.StatusNotImplemented, "unavailable in web mode")
-		return
-	}
-	if err := s.host.OpenURL(clean); err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
-}
-
-func (s *Server) checkUpdate(w http.ResponseWriter, r *http.Request) {
-	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.releaseURL, nil)
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("User-Agent", "prompts/"+s.version)
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		writeErr(w, http.StatusBadGateway, err.Error())
-		return
-	}
-	defer resp.Body.Close()
-	var rel struct {
-		TagName string `json:"tag_name"`
-		HTMLURL string `json:"html_url"`
-	}
-	if resp.StatusCode != http.StatusOK || json.NewDecoder(resp.Body).Decode(&rel) != nil {
-		writeErr(w, http.StatusBadGateway, "release check failed")
-		return
-	}
-	latest, cur := strings.TrimPrefix(rel.TagName, "v"), strings.TrimPrefix(s.version, "v")
-	relURL := ""
-	if u, err := url.Parse(rel.HTMLURL); err == nil && u.Scheme == "https" && u.Opaque == "" && strings.EqualFold(u.Hostname(), "github.com") {
-		relURL = u.String()
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"current": cur, "latest": latest, "url": relURL, "homebrew": "brew upgrade --cask prompts",
-		"hasUpdate": latest != "" && cur != "dev" && compareSemver(latest, cur) > 0,
-	})
-}
-
-func validateWebURL(raw string) (string, bool) {
-	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.Opaque != "" {
-		return "", false
-	}
-	return u.String(), true
-}
-
-func compareSemver(a, b string) int {
-	pa := strings.Split(strings.SplitN(a, "-", 2)[0], ".")
-	pb := strings.Split(strings.SplitN(b, "-", 2)[0], ".")
-	for i := 0; i < 3; i++ {
-		var na, nb int
-		if i < len(pa) {
-			na, _ = strconv.Atoi(pa[i])
-		}
-		if i < len(pb) {
-			nb, _ = strconv.Atoi(pb[i])
-		}
-		if na != nb {
-			if na > nb {
-				return 1
-			}
-			return -1
-		}
-	}
-	return 0
 }
 
 func (s *Server) allowedHost(raw string) bool {

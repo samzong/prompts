@@ -24,7 +24,6 @@ function renderEditor(state, actions) {
   const cur = state.prompts.find((x) => x.id === state.editingId);
   let selectedTags = [...(cur?.tags || [])];
   const titleIn = el("input", { type: "text", class: "title-input", value: cur?.title || "", placeholder: "Prompt title", required: true });
-  const descIn = el("input", { type: "text", value: cur?.description || "", placeholder: "Short description (optional)" });
   const folderSel = el("select", null, el("option", { value: "" }, "No folder"),
     ...state.folders.map((f) => el("option", { value: f.id, selected: (cur ? cur.folderId : state.folderId) === f.id }, f.name))
   );
@@ -44,22 +43,16 @@ function renderEditor(state, actions) {
     },
   });
   const renderVars = () => {
-    const txt = contentIn.value;
-    const words = txt.trim() ? txt.trim().split(/\s+/).length : 0;
-    const lines = txt ? txt.split("\n").length : 0;
-    varsRow.replaceChildren(
-      el("span", { class: "muted tabular" }, `${txt.length} chars · ${words} words · ${lines} lines`),
-      ...extractVariables(txt).map((v) => el("span", { class: "pill var" }, `{${v}}`))
-    );
+    varsRow.replaceChildren(...extractVariables(contentIn.value).map((v) => el("span", { class: "pill var" }, `{${v}}`)));
   };
   const renderTags = () => {
-    const names = [...new Set([...state.tags.map((t) => t.name), ...selectedTags])].sort();
+    const names = [...new Set([...state.prompts.flatMap((p) => p.tags || []), ...selectedTags])].sort();
     tagsBox.replaceChildren(...names.map((name) => {
       const active = selectedTags.includes(name);
       return btn(`#${name}`, `tag-chip${active ? " active" : ""}`, () => {
         selectedTags = active ? selectedTags.filter((x) => x !== name) : [...selectedTags, name];
         renderTags();
-      }, null, active ? "check" : "");
+      }, null, active ? "check" : null);
     }), newTagIn);
   };
   contentIn.addEventListener("input", renderVars);
@@ -68,12 +61,9 @@ function renderEditor(state, actions) {
 
   const save = async (e) => {
     if (e) e.preventDefault();
-    const payload = { title: titleIn.value.trim(), description: descIn.value.trim(), content: contentIn.value.trim(), folderId: folderSel.value, tags: selectedTags };
+    const payload = { title: titleIn.value.trim(), description: cur?.description || "", content: contentIn.value.trim(), folderId: folderSel.value, tags: selectedTags };
     if (!payload.title || !payload.content) return toast("Title and content are required", true);
     try {
-      for (const name of selectedTags) {
-        if (!state.tags.some((t) => t.name.toLowerCase() === name.toLowerCase())) await api("POST", "/api/tags", { name });
-      }
       const saved = cur ? await api("PUT", `/api/prompts/${encodeURIComponent(cur.id)}`, payload) : await api("POST", "/api/prompts", payload);
       state.selectedId = saved.id;
       state.view = "detail";
@@ -84,10 +74,7 @@ function renderEditor(state, actions) {
 
   const form = el("form", { class: "panel", onsubmit: save },
     el("div", { class: "field" }, el("label", null, "Title"), titleIn),
-    el("div", { class: "field field-grid" },
-      el("div", null, el("label", null, "Folder"), el("div", { class: "select-wrap" }, folderSel, el("span", { class: "select-ic" }, icon("chevronDown", 14)))),
-      el("div", null, el("label", null, "Description"), descIn)
-    ),
+    el("div", { class: "field" }, el("label", null, "Folder"), el("div", { class: "select-wrap" }, folderSel, el("span", { class: "select-ic" }, icon("chevronDown", 14)))),
     el("div", { class: "field" }, el("label", null, "Tags"), tagsBox),
     el("div", { class: "field" }, el("label", null, "Content"), contentIn),
     el("div", { class: "editor-foot" },
@@ -130,17 +117,6 @@ function renderSettings(state, actions) {
     },
   }, ...shortcutCaps(s.shortcut));
 
-  const updateStatus = el("div", { class: "row-sub" });
-  if (state.updateInfo) {
-    const u = state.updateInfo;
-    updateStatus.replaceChildren(u.hasUpdate
-      ? el("span", null, `v${u.latest} available · `, el("code", null, u.homebrew), u.url && " · ",
-          u.url && btn("Open Release", "btn sm ghost", () => (state.desktop ? api("POST", "/api/open-url", { url: u.url }).catch((e) => toast(e.message, true)) : window.open(u.url, "_blank", "noopener,noreferrer")), null, "external"))
-      : el("span", { class: "pill ok" }, icon("check", 12), `Up to date (v${u.current})`));
-  } else {
-    updateStatus.textContent = "Checks GitHub Releases without background polling";
-  }
-
   const themeModes = [
     ["system", "System", "monitor"],
     ["light", "Light", "sun"],
@@ -171,17 +147,15 @@ function renderSettings(state, actions) {
         switchToggle(s.startAtLogin, (v) => saveSettings({ startAtLogin: v }))
       )
     ),
-    el("div", { class: "section-heading" }, "Storage & Updates"),
+    el("div", { class: "section-heading" }, "Storage"),
     el("div", { class: "panel group-panel" },
       el("div", { class: "row" },
         el("div", { class: "row-text" }, el("div", { class: "row-title" }, "Data Directory"), el("div", { class: "mono-path" }, state.dataDir)),
         state.desktop && btn("Open Folder", "btn row-btn", () => api("POST", "/api/open-data-dir").catch((err) => toast(err.message, true)), null, "folderOpen")
       ),
       el("div", { class: "row" },
-        el("div", { class: "row-text" }, el("div", { class: "row-title tabular" }, `Prompts v${state.version}`), updateStatus),
-        btn("Check for Updates", "btn row-btn", async () => {
-          try { state.updateInfo = await api("GET", "/api/update"); actions.render(); } catch (err) { toast(err.message, true); }
-        }, null, "refresh")
+        el("div", { class: "row-text" }, el("div", { class: "row-title" }, "Version"), el("div", { class: "row-sub" }, "Local-only storage, zero background network calls")),
+        el("span", { class: "pill tabular" }, `v${state.version}`)
       )
     )
   );

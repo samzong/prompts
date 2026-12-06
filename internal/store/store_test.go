@@ -21,15 +21,11 @@ func TestLegacyMigrationPreservesFilesAndLoadsData(t *testing.T) {
 	}
 	promptsJSON := `[{"id":"p1","title":"Code Review","content":"Review {lang} for {goal}","tags":["dev"],"folderId":"f1","createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-02T00:00:00Z","usageCount":4}]`
 	foldersJSON := `[{"id":"f1","name":"Work","createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-01T00:00:00Z"}]`
-	tagsJSON := `[{"id":"t1","name":"dev","createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-01T00:00:00Z"}]`
 	settingsJSON := `{"globalShortcut":{"quickPicker":"CommandOrControl+Shift+K","enabled":true},"appearance":{"theme":"dark"},"general":{"startAtLogin":true}}`
 	if err := os.WriteFile(filepath.Join(legacyData, "prompts.json"), []byte(promptsJSON), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(legacyData, "folders.json"), []byte(foldersJSON), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(legacyData, "tags.json"), []byte(tagsJSON), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(legacySettings, "settings.json"), []byte(settingsJSON), 0o644); err != nil {
@@ -52,8 +48,8 @@ func TestLegacyMigrationPreservesFilesAndLoadsData(t *testing.T) {
 	if len(snap.Folders) != 1 || snap.Folders[0].Name != "Work" {
 		t.Fatalf("unexpected folders: %+v", snap.Folders)
 	}
-	if len(snap.Tags) != 1 || snap.Tags[0].Name != "dev" {
-		t.Fatalf("unexpected tags: %+v", snap.Tags)
+	if len(snap.Prompts[0].Tags) != 1 || snap.Prompts[0].Tags[0] != "dev" {
+		t.Fatalf("unexpected prompt tags: %+v", snap.Prompts[0].Tags)
 	}
 	if snap.Settings.Shortcut != "CmdOrCtrl+Shift+K" || snap.Settings.Theme != "dark" || !snap.Settings.StartAtLogin {
 		t.Fatalf("unexpected settings: %+v", snap.Settings)
@@ -76,25 +72,14 @@ func TestPersistenceCascadeAndUseFlush(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tag, err := s.CreateTag("go")
-	if err != nil {
-		t.Fatal(err)
-	}
 	p, err := s.CreatePrompt(Prompt{
 		Title:    "Refactor Helper",
 		Content:  "Rewrite {file.go} with {goal}",
-		Tags:     []string{tag.Name},
+		Tags:     []string{"golang"},
 		FolderID: folder.ID,
 	})
 	if err != nil {
 		t.Fatal(err)
-	}
-	if _, err := s.RenameTag(tag.ID, "golang"); err != nil {
-		t.Fatal(err)
-	}
-	got, ok := s.GetPrompt(p.ID)
-	if !ok || len(got.Tags) != 1 || got.Tags[0] != "golang" {
-		t.Fatalf("tag rename did not propagate: %+v", got)
 	}
 	rendered, err := s.UsePrompt(p.ID, map[string]string{"file.go": "main.go", "goal": "speed"})
 	if err != nil {
@@ -115,7 +100,7 @@ func TestPersistenceCascadeAndUseFlush(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer reopened.Close()
-	got, ok = reopened.GetPrompt(p.ID)
+	got, ok := reopened.GetPrompt(p.ID)
 	if !ok || got.UsageCount != 1 {
 		t.Fatalf("usage count did not flush on Close: %+v", got)
 	}
@@ -126,16 +111,9 @@ func TestPersistenceCascadeAndUseFlush(t *testing.T) {
 	if got.FolderID != "" {
 		t.Fatalf("deleting folder did not clear prompt folderId: %+v", got)
 	}
-	if err := reopened.DeleteTag(tag.ID); err != nil {
-		t.Fatal(err)
-	}
-	got, _ = reopened.GetPrompt(p.ID)
-	if len(got.Tags) != 0 {
-		t.Fatalf("deleting tag did not remove prompt tag: %+v", got)
-	}
 }
 
-func TestSearchRankingAndUncategorized(t *testing.T) {
+func TestSearchRankingAndTagFilter(t *testing.T) {
 	s, err := Open(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -149,9 +127,9 @@ func TestSearchRankingAndUncategorized(t *testing.T) {
 	if len(res) != 3 || res[0].Title != "Code Review" || res[1].Title != "My Code Helper" || res[2].Title != "Notes" {
 		t.Fatalf("unexpected ranking order: %+v", res)
 	}
-	uncat := s.Search("", "", UncategorizedFilter, 20)
-	if len(uncat) != 1 || uncat[0].Title != "Notes" {
-		t.Fatalf("unexpected uncategorized result: %+v", uncat)
+	tagged := s.Search("", "", "dev", 20)
+	if len(tagged) != 2 {
+		t.Fatalf("unexpected tag filter result: %+v", tagged)
 	}
 }
 

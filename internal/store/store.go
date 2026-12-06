@@ -14,8 +14,6 @@ import (
 	"time"
 )
 
-const UncategorizedFilter = "__uncategorized__"
-
 type Prompt struct {
 	ID          string    `json:"id"`
 	Title       string    `json:"title"`
@@ -36,13 +34,6 @@ type Folder struct {
 	UpdatedAt time.Time `json:"updatedAt"`
 }
 
-type Tag struct {
-	ID        string    `json:"id"`
-	Name      string    `json:"name"`
-	CreatedAt time.Time `json:"createdAt"`
-	UpdatedAt time.Time `json:"updatedAt"`
-}
-
 type Settings struct {
 	Shortcut        string `json:"shortcut"`
 	ShortcutEnabled bool   `json:"shortcutEnabled"`
@@ -53,7 +44,6 @@ type Settings struct {
 type Data struct {
 	Prompts  []Prompt `json:"prompts"`
 	Folders  []Folder `json:"folders"`
-	Tags     []Tag    `json:"tags"`
 	Settings Settings `json:"settings"`
 }
 
@@ -113,7 +103,7 @@ func Open(dir string) (*Store, error) {
 	s := &Store{
 		dir:  dir,
 		path: filepath.Join(dir, "data.json"),
-		data: Data{Prompts: []Prompt{}, Folders: []Folder{}, Tags: []Tag{}, Settings: DefaultSettings()},
+		data: Data{Prompts: []Prompt{}, Folders: []Folder{}, Settings: DefaultSettings()},
 	}
 	if raw, err := os.ReadFile(s.path); err == nil {
 		if err := json.Unmarshal(raw, &s.data); err != nil {
@@ -159,7 +149,6 @@ func (s *Store) Snapshot() Data {
 	out := Data{
 		Prompts:  make([]Prompt, len(s.data.Prompts)),
 		Folders:  slices.Clone(s.data.Folders),
-		Tags:     slices.Clone(s.data.Tags),
 		Settings: s.data.Settings,
 	}
 	for i, p := range s.data.Prompts {
@@ -185,11 +174,7 @@ func (s *Store) Search(query, folderID, tag string, limit int) []SearchResult {
 		if folderID != "" && p.FolderID != folderID {
 			continue
 		}
-		if tag == UncategorizedFilter {
-			if len(p.Tags) > 0 || p.FolderID != "" {
-				continue
-			}
-		} else if tag != "" && !slices.Contains(p.Tags, tag) {
+		if tag != "" && !slices.Contains(p.Tags, tag) {
 			continue
 		}
 		score := 0
@@ -389,54 +374,6 @@ func (s *Store) DeleteFolder(id string) error {
 	return s.saveAndNotifyLocked()
 }
 
-func (s *Store) CreateTag(name string) (Tag, error) {
-	name = strings.TrimSpace(name)
-	if name == "" {
-		return Tag{}, errors.New("tag name is required")
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for _, existing := range s.data.Tags {
-		if strings.EqualFold(existing.Name, name) {
-			return existing, nil
-		}
-	}
-	now := time.Now().UTC()
-	t := Tag{ID: newID(), Name: name, CreatedAt: now, UpdatedAt: now}
-	s.data.Tags = append(s.data.Tags, t)
-	return t, s.saveAndNotifyLocked()
-}
-
-func (s *Store) RenameTag(id, name string) (Tag, error) {
-	name = strings.TrimSpace(name)
-	if name == "" {
-		return Tag{}, errors.New("tag name is required")
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	idx := slices.IndexFunc(s.data.Tags, func(t Tag) bool { return t.ID == id })
-	if idx < 0 {
-		return Tag{}, os.ErrNotExist
-	}
-	oldName := s.data.Tags[idx].Name
-	s.data.Tags[idx].Name, s.data.Tags[idx].UpdatedAt = name, time.Now().UTC()
-	s.rewritePromptTagLocked(oldName, name)
-	return s.data.Tags[idx], s.saveAndNotifyLocked()
-}
-
-func (s *Store) DeleteTag(id string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	idx := slices.IndexFunc(s.data.Tags, func(t Tag) bool { return t.ID == id })
-	if idx < 0 {
-		return os.ErrNotExist
-	}
-	oldName := s.data.Tags[idx].Name
-	s.data.Tags = slices.Delete(s.data.Tags, idx, idx+1)
-	s.rewritePromptTagLocked(oldName, "")
-	return s.saveAndNotifyLocked()
-}
-
 func (s *Store) UpdateSettings(in Settings) (Settings, error) {
 	in.Shortcut = NormalizeShortcut(in.Shortcut)
 	if in.Theme != "light" && in.Theme != "dark" && in.Theme != "system" {
@@ -523,26 +460,6 @@ func NormalizeShortcut(raw string) string {
 	return strings.Join(out, "+")
 }
 
-func (s *Store) rewritePromptTagLocked(oldName, newName string) {
-	now := time.Now().UTC()
-	for i := range s.data.Prompts {
-		if !slices.Contains(s.data.Prompts[i].Tags, oldName) {
-			continue
-		}
-		next := make([]string, 0, len(s.data.Prompts[i].Tags))
-		for _, t := range s.data.Prompts[i].Tags {
-			if t != oldName {
-				next = append(next, t)
-			} else if newName != "" {
-				next = append(next, newName)
-			}
-		}
-		s.data.Prompts[i].Tags = cleanTags(next)
-		s.data.Prompts[i].UpdatedAt = now
-		s.index[i] = buildIndex(s.data.Prompts[i])
-	}
-}
-
 func (s *Store) migrateLegacy() bool {
 	found := false
 	read := func(rel string, dst any) {
@@ -552,7 +469,6 @@ func (s *Store) migrateLegacy() bool {
 	}
 	read("prompts-data/prompts.json", &s.data.Prompts)
 	read("prompts-data/folders.json", &s.data.Folders)
-	read("prompts-data/tags.json", &s.data.Tags)
 	var legacy struct {
 		GlobalShortcut struct {
 			QuickPicker string `json:"quickPicker"`
@@ -583,9 +499,6 @@ func (s *Store) normalize() {
 	}
 	if s.data.Folders == nil {
 		s.data.Folders = []Folder{}
-	}
-	if s.data.Tags == nil {
-		s.data.Tags = []Tag{}
 	}
 	for i := range s.data.Prompts {
 		if s.data.Prompts[i].ID == "" {

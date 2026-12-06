@@ -1,0 +1,167 @@
+package api
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/samzong/prompts/internal/store"
+)
+
+type fakeHost struct {
+	desktop     bool
+	copied      string
+	shortcut    string
+	enabled     bool
+	shortcutErr error
+	openedURL   string
+}
+
+func (f *fakeHost) IsDesktop() bool { return f.desktop }
+func (f *fakeHost) Copy(text string) error {
+	f.copied = text
+	return nil
+}
+func (f *fakeHost) HidePicker()              {}
+func (f *fakeHost) OpenDataDir(string) error { return nil }
+func (f *fakeHost) OpenURL(rawURL string) error {
+	f.openedURL = rawURL
+	return nil
+}
+func (f *fakeHost) ApplyShortcut(shortcut string, enabled bool) error {
+	if f.shortcutErr != nil {
+		return f.shortcutErr
+	}
+	f.shortcut = shortcut
+	f.enabled = enabled
+	return nil
+}
+
+func TestAPICRUDSearchCopyAndSecurityGuards(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	host := &fakeHost{desktop: true}
+	h := New(st, host, nil, "0.2.0")
+
+	badReq := httptest.NewRequest(http.MethodPost, "/api/prompts", bytes.NewBufferString(`{"title":"x","content":"y"}`))
+	badReq.Header.Set("Content-Type", "application/json")
+	badReq.Header.Set("Origin", "https://evil.example")
+	badRec := httptest.NewRecorder()
+	h.ServeHTTP(badRec, badReq)
+	if badRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for cross-origin POST, got %d", badRec.Code)
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/api/prompts", bytes.NewBufferString(`{"title":"Go Review","content":"Audit {pkg}","tags":["go"]}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Origin", "http://wails.localhost")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("expected 201, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var created store.Prompt
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+
+	searchReq := httptest.NewRequest(http.MethodGet, "/api/search?q=go&limit=10", nil)
+	searchRec := httptest.NewRecorder()
+	h.ServeHTTP(searchRec, searchReq)
+	if searchRec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", searchRec.Code)
+	}
+	var results []store.SearchResult
+	if err := json.Unmarshal(searchRec.Body.Bytes(), &results); err != nil {
+		t.Fatal(err)
+	}
+	if len(results) != 1 || results[0].ID != created.ID {
+		t.Fatalf("unexpected search results: %+v", results)
+	}
+
+	chunkedCopy := httptest.NewRequest(http.MethodPost, "/api/prompts/"+created.ID+"/copy", bytes.NewBufferString(`{"variables":{"pkg":"store"}}`))
+	chunkedCopy.ContentLength = -1
+	chunkedCopy.Header.Set("Content-Type", "application/json")
+	copyRec := httptest.NewRecorder()
+	h.ServeHTTP(copyRec, chunkedCopy)
+	if copyRec.Code != http.StatusOK || host.copied != "Audit store" {
+		t.Fatalf("expected chunked copy decode, got %d / copied=%q", copyRec.Code, host.copied)
+	}
+
+	badURL := httptest.NewRequest(http.MethodPost, "/api/open-url", bytes.NewBufferString(`{"url":"http:payload"}`))
+	badURL.Header.Set("Content-Type", "application/json")
+	badURLRec := httptest.NewRecorder()
+	h.ServeHTTP(badURLRec, badURL)
+	if badURLRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for opaque URL, got %d", badURLRec.Code)
+	}
+
+	host.shortcutErr = errors.New("shortcut already taken")
+	setReq := httptest.NewRequest(http.MethodPut, "/api/settings", bytes.NewBufferString(`{"shortcut":"CmdOrCtrl+Shift+X","shortcutEnabled":true,"theme":"dark"}`))
+	setReq.Header.Set("Content-Type", "application/json")
+	setRec := httptest.NewRecorder()
+	h.ServeHTTP(setRec, setReq)
+	if setRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 on rejected shortcut, got %d", setRec.Code)
+	}
+	if st.Settings().Shortcut == "CmdOrCtrl+Shift+X" {
+		t.Fatal("failed shortcut update must not persist")
+	}
+}
+
+func TestWebModeBlocksNullOriginTextPlainCrossSiteAndDNSRebind(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	h := New(st, nil, nil, "0.2.0")
+
+	rebind := httptest.NewRequest(http.MethodGet, "http://rebind.attacker.example:17321/api/state", nil)
+	rebindRec := httptest.NewRecorder()
+	h.ServeHTTP(rebindRec, rebind)
+	if rebindRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for DNS rebinding Host, got %d", rebindRec.Code)
+	}
+
+	nullOrigin := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:17321/api/prompts", bytes.NewBufferString(`{"title":"x","content":"y"}`))
+	nullOrigin.Header.Set("Origin", "null")
+	nullOrigin.Header.Set("Content-Type", "application/json")
+	nullRec := httptest.NewRecorder()
+	h.ServeHTTP(nullRec, nullOrigin)
+	if nullRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for Origin: null in web mode, got %d", nullRec.Code)
+	}
+
+	crossSite := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:17321/api/state", nil)
+	crossSite.Header.Set("Sec-Fetch-Site", "cross-site")
+	crossRec := httptest.NewRecorder()
+	h.ServeHTTP(crossRec, crossSite)
+	if crossRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for Sec-Fetch-Site: cross-site, got %d", crossRec.Code)
+	}
+
+	textPlain := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:17321/api/prompts", bytes.NewBufferString(`{"title":"x","content":"y"}`))
+	textPlain.Header.Set("Content-Type", "text/plain")
+	textRec := httptest.NewRecorder()
+	h.ServeHTTP(textRec, textPlain)
+	if textRec.Code != http.StatusUnsupportedMediaType {
+		t.Fatalf("expected 415 for text/plain POST, got %d", textRec.Code)
+	}
+
+	okReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:17321/api/prompts", bytes.NewBufferString(`{"title":"Local","content":"Body"}`))
+	okReq.Header.Set("Origin", "http://127.0.0.1:17321")
+	okReq.Header.Set("Sec-Fetch-Site", "same-origin")
+	okReq.Header.Set("Content-Type", "application/json")
+	okRec := httptest.NewRecorder()
+	h.ServeHTTP(okRec, okReq)
+	if okRec.Code != http.StatusCreated {
+		t.Fatalf("expected 201 for valid loopback POST, got %d: %s", okRec.Code, okRec.Body.String())
+	}
+}

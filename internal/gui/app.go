@@ -1,0 +1,264 @@
+//go:build !nogui
+
+package gui
+
+import (
+	_ "embed"
+	"errors"
+	"os/exec"
+	"runtime"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/wailsapp/wails/v3/pkg/application"
+	"github.com/wailsapp/wails/v3/pkg/events"
+
+	"github.com/samzong/prompts/internal/api"
+	"github.com/samzong/prompts/internal/gui/assets"
+	"github.com/samzong/prompts/internal/store"
+)
+
+//go:embed tray.png
+var trayIcon []byte
+
+//go:embed appicon.png
+var appIcon []byte
+
+type host struct {
+	app      *application.App
+	store    *store.Store
+	mu       sync.Mutex
+	mainWin  *application.WebviewWindow
+	picker   *application.WebviewWindow
+	shortcut string
+	started  atomic.Bool
+}
+
+func Run(st *store.Store, version string) error {
+	h := &host{store: st}
+	handler := api.New(st, h, assets.FS, version)
+	h.app = application.New(application.Options{
+		Name:        "Prompts",
+		Description: "System-level prompt manager",
+		Icon:        appIcon,
+		Assets:      application.AssetOptions{Handler: handler},
+		Mac: application.MacOptions{
+			ActivationPolicy:                                application.ActivationPolicyRegular,
+			ApplicationShouldTerminateAfterLastWindowClosed: false,
+		},
+		Windows: application.WindowsOptions{
+			DisableQuitOnLastWindowClosed: true,
+		},
+		SingleInstance: &application.SingleInstanceOptions{
+			UniqueID: "com.samzong.prompts",
+			OnSecondInstanceLaunch: func(application.SecondInstanceData) {
+				h.showMain()
+			},
+		},
+		OnShutdown: func() {
+			_ = st.Close()
+		},
+	})
+
+	h.setupTray()
+	st.OnChange(h.notifyChanged)
+
+	cfg := st.Settings()
+	if cfg.ShortcutEnabled && cfg.Shortcut != "" {
+		_ = h.ApplyShortcut(cfg.Shortcut, true)
+	}
+
+	h.openMain()
+	h.app.Event.RegisterApplicationEventHook(events.Mac.ApplicationShouldHandleReopen, func(e *application.ApplicationEvent) {
+		e.Cancel()
+		h.showMain()
+	})
+	h.app.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) {
+		h.started.Store(true)
+		time.AfterFunc(600*time.Millisecond, func() {
+			application.InvokeAsync(func() {
+				h.ensurePicker()
+			})
+		})
+	})
+
+	return h.app.Run()
+}
+
+func (h *host) setupTray() {
+	tray := h.app.SystemTray.New()
+	tray.SetIcon(trayIcon)
+	tray.SetTooltip("Prompts")
+
+	menu := h.app.NewMenu()
+	menu.Add("Quick Picker").OnClick(func(*application.Context) { h.togglePicker() })
+	menu.Add("Open Prompts").OnClick(func(*application.Context) { h.showMain() })
+	menu.Add("Open Data Folder").OnClick(func(*application.Context) { _ = h.OpenDataDir(h.store.Dir()) })
+	menu.AddSeparator()
+	menu.Add("Quit").OnClick(func(*application.Context) { h.app.Quit() })
+
+	tray.SetMenu(menu)
+	tray.OnClick(func() { h.togglePicker() })
+}
+
+func (h *host) openMain() {
+	h.mu.Lock()
+	w := h.mainWin
+	if w == nil {
+		w = h.app.Window.NewWithOptions(application.WebviewWindowOptions{
+			Name:            "main",
+			Title:           "Prompts",
+			URL:             "/",
+			Width:           1120,
+			Height:          740,
+			MinWidth:        760,
+			MinHeight:       520,
+			InitialPosition: application.WindowCentered,
+		})
+		w.RegisterHook(events.Common.WindowClosing, func(*application.WindowEvent) {
+			h.mu.Lock()
+			if h.mainWin == w {
+				h.mainWin = nil
+			}
+			h.mu.Unlock()
+		})
+		h.mainWin = w
+	}
+	h.mu.Unlock()
+	w.Show()
+	w.Focus()
+}
+
+func (h *host) showMain() {
+	if !h.started.Load() {
+		return
+	}
+	application.InvokeAsync(h.openMain)
+}
+
+func (h *host) ensurePicker() *application.WebviewWindow {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.picker != nil {
+		return h.picker
+	}
+	w := h.app.Window.NewWithOptions(application.WebviewWindowOptions{
+		Name:            "picker",
+		Title:           "Quick Picker",
+		URL:             "/picker.html",
+		Width:           560,
+		Height:          420,
+		MinWidth:        420,
+		MinHeight:       160,
+		Frameless:       true,
+		AlwaysOnTop:     true,
+		Hidden:          true,
+		HideOnFocusLost: true,
+		HideOnEscape:    true,
+		InitialPosition: application.WindowCentered,
+		Mac: application.MacWindow{
+			WindowClass: application.MacWindowClassPanel,
+			CollectionBehavior: application.MacWindowCollectionBehaviorCanJoinAllSpaces |
+				application.MacWindowCollectionBehaviorFullScreenAuxiliary,
+		},
+	})
+	w.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
+		e.Cancel()
+		w.Hide()
+	})
+	h.picker = w
+	return w
+}
+
+func (h *host) togglePicker() {
+	if !h.started.Load() {
+		return
+	}
+	application.InvokeAsync(func() {
+		w := h.ensurePicker()
+		if w.IsVisible() {
+			w.Hide()
+			return
+		}
+		w.Show()
+		w.Focus()
+		w.ExecJS("window.promptsPickerWake && window.promptsPickerWake()")
+	})
+}
+
+func (h *host) notifyChanged() {
+	if !h.started.Load() {
+		return
+	}
+	application.InvokeAsync(func() {
+		h.mu.Lock()
+		m, p := h.mainWin, h.picker
+		h.mu.Unlock()
+		if m != nil {
+			m.ExecJS("window.promptsReload && window.promptsReload()")
+		}
+		if p != nil {
+			p.ExecJS("window.promptsReload && window.promptsReload()")
+		}
+	})
+}
+
+func (h *host) IsDesktop() bool { return true }
+
+func (h *host) Copy(text string) error {
+	if !h.app.Clipboard.SetText(text) {
+		return errors.New("clipboard copy failed")
+	}
+	return nil
+}
+
+func (h *host) HidePicker() {
+	if !h.started.Load() {
+		return
+	}
+	application.InvokeAsync(func() {
+		h.mu.Lock()
+		p := h.picker
+		h.mu.Unlock()
+		if p != nil {
+			p.Hide()
+		}
+	})
+}
+
+func (h *host) OpenDataDir(dir string) error {
+	switch runtime.GOOS {
+	case "darwin":
+		return exec.Command("open", dir).Start()
+	case "windows":
+		return exec.Command("explorer", dir).Start()
+	default:
+		return exec.Command("xdg-open", dir).Start()
+	}
+}
+
+func (h *host) OpenURL(rawURL string) error {
+	return h.app.Browser.OpenURL(rawURL)
+}
+
+func (h *host) ApplyShortcut(shortcut string, enabled bool) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	prev := h.shortcut
+	if prev != "" {
+		_ = h.app.GlobalShortcut.Unregister(prev)
+		h.shortcut = ""
+	}
+	if !enabled || shortcut == "" {
+		return nil
+	}
+	if err := h.app.GlobalShortcut.Register(shortcut, h.togglePicker); err != nil {
+		if prev != "" && h.app.GlobalShortcut.Register(prev, h.togglePicker) == nil {
+			h.shortcut = prev
+		}
+		return err
+	}
+	h.shortcut = shortcut
+	return nil
+}

@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Prompts</title>
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<div class="shell" id="shell">
+  <aside class="sidebar" id="sidebar">
+    <div class="side-head">
+      <span class="brand">Prompts</span>
+      <button class="icon-btn" id="btnHideSide" title="Toggle sidebar">«</button>
+    </div>
+    <div class="side-body">
+      <div class="nav-group" id="navBase"></div>
+      <div class="nav-section">
+        <div class="nav-label"><span>Folders</span><button class="icon-btn" id="btnAddFolder" title="New folder">+</button></div>
+        <div class="nav-group" id="navFolders"></div>
+      </div>
+      <div class="nav-section">
+        <div class="nav-label"><span>Tags</span><button class="icon-btn" id="btnAddTag" title="New tag">+</button></div>
+        <div class="nav-group" id="navTags"></div>
+      </div>
+    </div>
+    <div class="side-foot">
+      <button class="nav-item" id="btnSettings">Settings</button>
+      <div class="meta-line" id="sideStats"></div>
+    </div>
+  </aside>
+
+  <div class="workspace">
+    <header class="topbar">
+      <div class="top-left">
+        <button class="icon-btn" id="btnShowSide" title="Show sidebar" hidden>»</button>
+        <button class="btn ghost" id="btnBack" hidden>← Back</button>
+        <h1 class="view-title" id="viewTitle">All Prompts</h1>
+      </div>
+      <div class="top-right">
+        <div class="search-wrap" id="searchWrap">
+          <input id="searchInput" type="search" placeholder="Search prompts… (/)" autocomplete="off" spellcheck="false">
+        </div>
+        <button class="btn primary" id="btnNewPrompt">+ New Prompt</button>
+      </div>
+    </header>
+    <main class="main" id="main"></main>
+  </div>
+</div>
+
+<dialog class="modal" id="nameDialog">
+  <form method="dialog" id="nameForm">
+    <h3 id="nameDialogTitle"></h3>
+    <input id="nameDialogInput" type="text" required autocomplete="off">
+    <div class="modal-actions">
+      <button type="button" class="btn ghost" id="nameDialogCancel">Cancel</button>
+      <button type="submit" class="btn primary">Save</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog class="modal" id="confirmDialog">
+  <form method="dialog" id="confirmForm">
+    <h3 id="confirmTitle"></h3>
+    <p id="confirmMsg" class="muted"></p>
+    <div class="modal-actions">
+      <button type="button" class="btn ghost" id="confirmCancel">Cancel</button>
+      <button type="submit" class="btn danger">Delete</button>
+    </div>
+  </form>
+</dialog>
+
+<div class="toast-stack" id="toasts"></div>
+<script src="/dom.js"></script>
+<script src="/app.js"></script>
+</body>
+</html>

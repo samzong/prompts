@@ -70,14 +70,9 @@ func Run(st *store.Store, version string) error {
 	}
 
 	h.openMain()
-	h.app.Event.OnApplicationEvent(events.Mac.ApplicationShouldHandleReopen, func(*application.ApplicationEvent) {
-		h.mu.Lock()
-		p := h.picker
-		h.mu.Unlock()
-		if p != nil && p.IsVisible() {
-			p.Hide()
-		}
-		h.openMain()
+	h.app.Event.RegisterApplicationEventHook(events.Mac.ApplicationShouldHandleReopen, func(e *application.ApplicationEvent) {
+		e.Cancel()
+		h.showMain()
 	})
 	h.app.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) {
 		h.started.Store(true)

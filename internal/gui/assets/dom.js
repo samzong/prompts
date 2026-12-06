@@ -56,8 +56,9 @@ function extractVariables(content) {
 
 function substituteVars(content, values) {
   return content.replace(/\{([^{\r\n}]+)\}/g, (match, raw) => {
-    const val = values[raw.trim()];
-    return val !== undefined && val !== "" ? val : match;
+    const key = raw.trim();
+    const val = Object.hasOwn(values, key) ? values[key] : "";
+    return val !== "" ? val : match;
   });
 }
 

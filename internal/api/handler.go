@@ -4,7 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"io/fs"
+	"mime"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -28,26 +31,47 @@ type Host interface {
 }
 
 type Server struct {
-	store      *store.Store
-	host       Host
-	version    string
-	releaseURL string
-	mux        *http.ServeMux
+	store       *store.Store
+	host        Host
+	version     string
+	releaseURL  string
+	extraHosts  map[string]bool
+	mux         *http.ServeMux
 }
 
-func New(st *store.Store, host Host, assets fs.FS, version string) http.Handler {
-	s := &Server{store: st, host: host, version: version, releaseURL: releaseAPI, mux: http.NewServeMux()}
+func New(st *store.Store, host Host, assets fs.FS, version string, allowedHosts ...string) http.Handler {
+	extra := map[string]bool{}
+	for _, h := range allowedHosts {
+		if h = strings.ToLower(strings.Trim(strings.TrimSpace(h), "[]")); h != "" {
+			extra[h] = true
+		}
+	}
+	s := &Server{store: st, host: host, version: version, releaseURL: releaseAPI, extraHosts: extra, mux: http.NewServeMux()}
 	s.routes(assets)
 	return http.HandlerFunc(s.serve)
 }
 
+func (s *Server) isDesktop() bool {
+	return s.host != nil && s.host.IsDesktop()
+}
+
 func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
-	if strings.HasPrefix(r.URL.Path, "/api/") && r.Method != http.MethodGet && r.Method != http.MethodHead {
-		if !allowedOrigin(r.Header.Get("Origin")) {
-			writeErr(w, http.StatusForbidden, "origin not allowed")
+	if !s.isDesktop() && !s.allowedHost(r.Host) {
+		writeErr(w, http.StatusForbidden, "host not allowed")
+		return
+	}
+	if strings.HasPrefix(r.URL.Path, "/api/") {
+		if site := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))); site != "" && site != "same-origin" && site != "none" {
+			writeErr(w, http.StatusForbidden, "cross-site request blocked")
 			return
 		}
-		r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			if !s.allowedOrigin(r.Header.Get("Origin")) {
+				writeErr(w, http.StatusForbidden, "origin not allowed")
+				return
+			}
+			r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
+		}
 	}
 	s.mux.ServeHTTP(w, r)
 }
@@ -111,7 +135,7 @@ func (s *Server) getState(w http.ResponseWriter, _ *http.Request) {
 		Version string `json:"version"`
 		DataDir string `json:"dataDir"`
 		Desktop bool   `json:"desktop"`
-	}{Data: s.store.Snapshot(), Version: s.version, DataDir: s.store.Dir(), Desktop: s.host != nil && s.host.IsDesktop()})
+	}{Data: s.store.Snapshot(), Version: s.version, DataDir: s.store.Dir(), Desktop: s.isDesktop()})
 }
 
 func (s *Server) search(w http.ResponseWriter, r *http.Request) {
@@ -151,7 +175,7 @@ func (s *Server) updatePrompt(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) copyPrompt(w http.ResponseWriter, r *http.Request) {
 	var req struct{ Variables map[string]string `json:"variables"` }
-	if r.ContentLength > 0 && !decodeJSON(w, r, &req) {
+	if !decodeOptionalJSON(w, r, &req) {
 		return
 	}
 	content, err := s.store.UsePrompt(r.PathValue("id"), req.Variables)
@@ -177,7 +201,7 @@ func (s *Server) updateSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if s.host != nil && s.host.IsDesktop() && in.StartAtLogin != prev.StartAtLogin {
+	if s.isDesktop() && in.StartAtLogin != prev.StartAtLogin {
 		if err := autostart.Set(in.StartAtLogin); err != nil {
 			if shortcutChanged {
 				_ = s.host.ApplyShortcut(prev.Shortcut, prev.ShortcutEnabled)
@@ -211,8 +235,8 @@ func (s *Server) openURL(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	u, err := url.Parse(req.URL)
-	if err != nil || (u.Scheme != "https" && u.Scheme != "http") {
+	clean, ok := validateWebURL(req.URL)
+	if !ok {
 		writeErr(w, http.StatusBadRequest, "invalid url")
 		return
 	}
@@ -220,7 +244,7 @@ func (s *Server) openURL(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotImplemented, "unavailable in web mode")
 		return
 	}
-	if err := s.host.OpenURL(req.URL); err != nil {
+	if err := s.host.OpenURL(clean); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -252,10 +276,22 @@ func (s *Server) checkUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	latest, cur := strings.TrimPrefix(rel.TagName, "v"), strings.TrimPrefix(s.version, "v")
+	relURL := ""
+	if u, err := url.Parse(rel.HTMLURL); err == nil && u.Scheme == "https" && u.Opaque == "" && strings.EqualFold(u.Hostname(), "github.com") {
+		relURL = u.String()
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"current": cur, "latest": latest, "url": rel.HTMLURL, "homebrew": "brew upgrade --cask prompts",
+		"current": cur, "latest": latest, "url": relURL, "homebrew": "brew upgrade --cask prompts",
 		"hasUpdate": latest != "" && cur != "dev" && compareSemver(latest, cur) > 0,
 	})
+}
+
+func validateWebURL(raw string) (string, bool) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.Opaque != "" {
+		return "", false
+	}
+	return u.String(), true
 }
 
 func compareSemver(a, b string) int {
@@ -279,20 +315,70 @@ func compareSemver(a, b string) int {
 	return 0
 }
 
-func allowedOrigin(origin string) bool {
-	if origin == "" || origin == "null" {
+func (s *Server) allowedHost(raw string) bool {
+	h := extractHost(raw)
+	if h == "localhost" || h == "127.0.0.1" || h == "::1" {
 		return true
+	}
+	return s.extraHosts[h]
+}
+
+func (s *Server) allowedOrigin(origin string) bool {
+	if origin == "" {
+		return true
+	}
+	if origin == "null" {
+		return s.isDesktop()
 	}
 	u, err := url.Parse(origin)
 	if err != nil {
 		return false
 	}
 	h := strings.ToLower(u.Hostname())
-	return u.Scheme == "wails" || h == "localhost" || h == "127.0.0.1" || h == "::1" || h == "wails.localhost"
+	if s.isDesktop() && (u.Scheme == "wails" || h == "wails.localhost") {
+		return true
+	}
+	return h == "localhost" || h == "127.0.0.1" || h == "::1" || s.extraHosts[h]
+}
+
+func extractHost(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	if h, _, err := net.SplitHostPort(raw); err == nil {
+		return strings.ToLower(strings.Trim(h, "[]"))
+	}
+	return strings.ToLower(strings.Trim(raw, "[]"))
+}
+
+func hasJSONContentType(r *http.Request) bool {
+	ct := r.Header.Get("Content-Type")
+	if ct == "" {
+		return false
+	}
+	mt, _, err := mime.ParseMediaType(ct)
+	return err == nil && strings.EqualFold(mt, "application/json")
 }
 
 func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
+	if !hasJSONContentType(r) {
+		writeErr(w, http.StatusUnsupportedMediaType, "content-type must be application/json")
+		return false
+	}
 	if err := json.NewDecoder(r.Body).Decode(dst); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json")
+		return false
+	}
+	return true
+}
+
+func decodeOptionalJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
+	if r.Header.Get("Content-Type") != "" && !hasJSONContentType(r) {
+		writeErr(w, http.StatusUnsupportedMediaType, "content-type must be application/json")
+		return false
+	}
+	if err := json.NewDecoder(r.Body).Decode(dst); err != nil && !errors.Is(err, io.EOF) {
 		writeErr(w, http.StatusBadRequest, "invalid json")
 		return false
 	}

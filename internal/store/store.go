@@ -474,11 +474,24 @@ func Render(content string, vars map[string]string) string {
 	if len(vars) == 0 {
 		return content
 	}
-	pairs := make([]string, 0, len(vars)*2)
-	for k, v := range vars {
-		pairs = append(pairs, "{"+k+"}", v)
+	var b strings.Builder
+	b.Grow(len(content))
+	for i := 0; i < len(content); i++ {
+		if content[i] == '{' {
+			if end := strings.IndexByte(content[i+1:], '}'); end >= 0 {
+				raw := content[i+1 : i+1+end]
+				if !strings.ContainsAny(raw, "{\r\n") {
+					if val, ok := vars[strings.TrimSpace(raw)]; ok && val != "" {
+						b.WriteString(val)
+						i += end + 1
+						continue
+					}
+				}
+			}
+		}
+		b.WriteByte(content[i])
 	}
-	return strings.NewReplacer(pairs...).Replace(content)
+	return b.String()
 }
 
 func NormalizeShortcut(raw string) string {

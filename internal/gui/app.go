@@ -47,6 +47,9 @@ func Run(st *store.Store, version string) error {
 			ActivationPolicy:                                application.ActivationPolicyRegular,
 			ApplicationShouldTerminateAfterLastWindowClosed: false,
 		},
+		Windows: application.WindowsOptions{
+			DisableQuitOnLastWindowClosed: true,
+		},
 		SingleInstance: &application.SingleInstanceOptions{
 			UniqueID: "com.samzong.prompts",
 			OnSecondInstanceLaunch: func(application.SecondInstanceData) {
@@ -67,6 +70,15 @@ func Run(st *store.Store, version string) error {
 	}
 
 	h.openMain()
+	h.app.Event.OnApplicationEvent(events.Mac.ApplicationShouldHandleReopen, func(*application.ApplicationEvent) {
+		h.mu.Lock()
+		p := h.picker
+		h.mu.Unlock()
+		if p != nil && p.IsVisible() {
+			p.Hide()
+		}
+		h.openMain()
+	})
 	h.app.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) {
 		h.started.Store(true)
 		time.AfterFunc(600*time.Millisecond, func() {
@@ -91,12 +103,8 @@ func (h *host) setupTray() {
 	menu.AddSeparator()
 	menu.Add("Quit").OnClick(func(*application.Context) { h.app.Quit() })
 
+	tray.SetMenu(menu)
 	tray.OnClick(func() { h.togglePicker() })
-	tray.OnRightClick(func() {
-		tray.SetMenu(menu)
-		tray.OpenMenu()
-		tray.SetMenu(nil)
-	})
 }
 
 func (h *host) openMain() {

@@ -103,6 +103,9 @@ func TestPersistenceCascadeAndUseFlush(t *testing.T) {
 	if rendered != "Rewrite main.go with speed" {
 		t.Fatalf("unexpected rendered content: %q", rendered)
 	}
+	if got := Render("Hello { name } and {keep}", map[string]string{"name": "Go", "keep": ""}); got != "Hello Go and {keep}" {
+		t.Fatalf("unexpected padded/empty variable render: %q", got)
+	}
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}

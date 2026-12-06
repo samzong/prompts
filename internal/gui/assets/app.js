@@ -14,16 +14,20 @@ async function copyPrompt(id, variables) {
   } catch (e) { toast(e.message, true); }
 }
 
-async function reload() {
+async function reload(preserveEditor = false) {
   const data = await api("GET", "/api/state");
   Object.assign(state, {
     prompts: data.prompts || [], folders: data.folders || [], tags: data.tags || [],
     settings: data.settings || state.settings, version: data.version || "", dataDir: data.dataDir || "", desktop: !!data.desktop,
   });
   applyTheme(state.settings.theme);
+  if (preserveEditor && state.view === "editor") {
+    renderSidebar();
+    return;
+  }
   render();
 }
-window.promptsReload = () => reload();
+window.promptsReload = () => reload(true);
 
 function filteredPrompts() {
   const q = state.query.trim().toLowerCase();
@@ -104,7 +108,10 @@ function renderSidebar() {
   $("#navTags").replaceChildren(...[...tagCounts.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([name, info]) =>
     navRow(`#${name}`, info.count, state.view === "list" && state.tag === name,
       () => { state.view = "list"; state.folderId = ""; state.tag = state.tag === name ? "" : name; render(); },
-      info.id && (() => promptNameDialog("Rename Tag", name, (next) => api("PUT", `/api/tags/${info.id}`, { name: next }))),
+      info.id && (() => promptNameDialog("Rename Tag", name, async (next) => {
+        await api("PUT", `/api/tags/${info.id}`, { name: next });
+        if (state.tag === name) state.tag = next;
+      })),
       info.id && (() => confirmDelete("Delete Tag", `Remove "#${name}" from all prompts?`, async () => {
         await api("DELETE", `/api/tags/${info.id}`);
         if (state.tag === name) state.tag = "";
@@ -262,7 +269,17 @@ function recordShortcut(e) {
   if (e.altKey) parts.push("Alt");
   if (e.shiftKey) parts.push("Shift");
   if (!parts.length) return "";
-  parts.push(e.key === " " ? "Space" : e.key.length === 1 ? e.key.toUpperCase() : e.key);
+  const code = e.code || "";
+  let key = "";
+  if (code.startsWith("Key") && code.length === 4) key = code.slice(3);
+  else if (code.startsWith("Digit") && code.length === 6) key = code.slice(5);
+  else if (code === "Space") key = "Space";
+  else if (code.startsWith("Arrow")) key = code.slice(5);
+  else if (code === "PageUp") key = "Page Up";
+  else if (code === "PageDown") key = "Page Down";
+  else if (/^F([1-9]|1[0-2])$/.test(code)) key = code;
+  else key = e.key === " " ? "Space" : e.key.length === 1 ? e.key.toUpperCase() : e.key;
+  parts.push(key);
   return parts.join("+");
 }
 
@@ -285,8 +302,9 @@ function renderSettings() {
   if (state.updateInfo) {
     const u = state.updateInfo;
     updateStatus.replaceChildren(u.hasUpdate
-      ? el("span", null, `New version v${u.latest} available · `, el("code", null, u.homebrew), " · ",
-          btn("Open Release", "btn sm ghost", () => (state.desktop ? api("POST", "/api/open-url", { url: u.url }) : window.open(u.url, "_blank"))))
+      ? el("span", null, `New version v${u.latest} available · `, el("code", null, u.homebrew),
+          u.url && " · ",
+          u.url && btn("Open Release", "btn sm ghost", () => (state.desktop ? api("POST", "/api/open-url", { url: u.url }) : window.open(u.url, "_blank", "noopener,noreferrer"))))
       : `Up to date (v${u.current})`);
   }
   return el("div", null,

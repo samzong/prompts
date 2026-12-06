@@ -55,9 +55,10 @@ function extractVariables(content) {
 }
 
 function substituteVars(content, values) {
-  let out = content;
-  for (const [k, v] of Object.entries(values)) if (v !== "") out = out.split(`{${k}}`).join(v);
-  return out;
+  return content.replace(/\{([^{\r\n}]+)\}/g, (match, raw) => {
+    const val = values[raw.trim()];
+    return val !== undefined && val !== "" ? val : match;
+  });
 }
 
 function highlightedNodes(text) {

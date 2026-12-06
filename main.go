@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -102,7 +103,11 @@ func runWeb(args []string) error {
 		return err
 	}
 	defer st.Close()
-	srv := &http.Server{Addr: *addr, Handler: api.New(st, nil, assets.FS, version)}
+	var allowed []string
+	if h, _, err := net.SplitHostPort(*addr); err == nil && h != "" && h != "0.0.0.0" && h != "::" {
+		allowed = append(allowed, h)
+	}
+	srv := &http.Server{Addr: *addr, Handler: api.New(st, nil, assets.FS, version, allowed...)}
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
 	go func() { <-sig; _ = srv.Close() }()

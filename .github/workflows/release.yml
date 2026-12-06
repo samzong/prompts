@@ -37,7 +37,7 @@ jobs:
 
       - name: Generate release notes
         if: startsWith(github.ref, 'refs/tags/')
-        uses: orhun/git-cliff-action@v4
+        uses: orhun/git-cliff-action@a9a95522b26fe6403f7bb24031f21fb573d0f5ff
         with:
           version: v2.14.1
           args: --current --output release-notes.md
@@ -99,6 +99,7 @@ jobs:
       - name: Build macOS app
         if: runner.os == 'macOS'
         env:
+          CGO_ENABLED: "1"
           GOARCH: ${{ matrix.goarch }}
           VERSION: ${{ needs.get-version.outputs.version }}
         run: |
@@ -151,7 +152,7 @@ jobs:
           find artifacts -type f ! -name 'release-notes.md' -exec cp {} release-files/ \;
           (cd release-files && sha256sum * > SHA256SUMS)
 
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:

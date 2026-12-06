@@ -16,6 +16,7 @@ const ICONS = {
   edit: ["M11.2 2.6a1.4 1.4 0 0 1 2 2L6 11.8l-3 .8.8-3 7.4-7Z"],
   trash: ["M3 4.5h10", "M6 4.5V3.2a.7.7 0 0 1 .7-.7h2.6a.7.7 0 0 1 .7.7v1.3", "M4.5 4.5l.6 8.3a1 1 0 0 0 1 .9h3.8a1 1 0 0 0 1-.9l.6-8.3"],
   back: ["M10 3.5 5.5 8 10 12.5"],
+  chevronDown: ["M4.5 6.2 8 9.8l3.5-3.6"],
   braces: ["M5.8 3c-1.1 0-1.6.6-1.6 1.7v1.7c0 .8-.5 1.3-1.2 1.6.7.3 1.2.8 1.2 1.6v1.7c0 1.1.5 1.7 1.6 1.7", "M10.2 3c1.1 0 1.6.6 1.6 1.7v1.7c0 .8.5 1.3 1.2 1.6-.7.3-1.2.8-1.2 1.6v1.7c0 1.1-.5 1.7-1.6 1.7"],
   refresh: ["M13 8a5 5 0 1 1-1.3-3.4", "M13 2.5v2.8h-2.8"],
   external: ["M9.5 2.5h4v4", "M7.5 8.5l6-6", "M12.5 9.2v3.3a1 1 0 0 1-1 1h-8a1 1 0 0 1-1-1v-8a1 1 0 0 1 1-1h3.3"],
@@ -39,7 +40,7 @@ function icon(name, size = 15, cls = "") {
   svg.setAttribute("stroke-linejoin", "round");
   svg.setAttribute("aria-hidden", "true");
   svg.setAttribute("class", cls ? `ic ${cls}` : "ic");
-  for (const d of ICONS[name] || []) {
+  for (const d of (Object.hasOwn(ICONS, name) ? ICONS[name] : [])) {
     const p = document.createElementNS(SVG_NS, "path");
     p.setAttribute("d", d);
     svg.append(p);

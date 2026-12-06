@@ -262,6 +262,7 @@ function render() {
   const isList = state.view === "list";
   $("#btnBack").hidden = isList;
   $("#searchWrap").hidden = !isList;
+  $("#btnNewPrompt").hidden = !isList;
   const folder = state.folders.find((f) => f.id === state.folderId);
   $("#viewTitle").textContent =
     state.view === "settings" ? "Settings"
@@ -289,7 +290,7 @@ $("#confirmCancel").onclick = () => $("#confirmDialog").close();
 $("#searchInput").oninput = (e) => { state.query = e.target.value; render(); };
 
 document.addEventListener("keydown", (e) => {
-  if (e.key === "/" && !["INPUT", "TEXTAREA"].includes(document.activeElement.tagName)) {
+  if (e.key === "/" && !["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement.tagName)) {
     e.preventDefault();
     if (state.view !== "list") { state.view = "list"; render(); }
     $("#searchInput").focus();

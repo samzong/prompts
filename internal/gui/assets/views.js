@@ -56,10 +56,10 @@ function renderEditor(state, actions) {
     const names = [...new Set([...state.tags.map((t) => t.name), ...selectedTags])].sort();
     tagsBox.replaceChildren(...names.map((name) => {
       const active = selectedTags.includes(name);
-      return btn(`#${name}`, `btn sm${active ? " primary" : ""}`, () => {
+      return btn(`#${name}`, `tag-chip${active ? " active" : ""}`, () => {
         selectedTags = active ? selectedTags.filter((x) => x !== name) : [...selectedTags, name];
         renderTags();
-      });
+      }, null, active ? "check" : "");
     }), newTagIn);
   };
   contentIn.addEventListener("input", renderVars);
@@ -85,7 +85,7 @@ function renderEditor(state, actions) {
   const form = el("form", { class: "panel", onsubmit: save },
     el("div", { class: "field" }, el("label", null, "Title"), titleIn),
     el("div", { class: "field field-grid" },
-      el("div", null, el("label", null, "Folder"), folderSel),
+      el("div", null, el("label", null, "Folder"), el("div", { class: "select-wrap" }, folderSel, el("span", { class: "select-ic" }, icon("chevronDown", 14)))),
       el("div", null, el("label", null, "Description"), descIn)
     ),
     el("div", { class: "field" }, el("label", null, "Tags"), tagsBox),
@@ -151,7 +151,7 @@ function renderSettings(state, actions) {
     el("div", { class: "section-heading" }, "Appearance"),
     el("div", { class: "panel group-panel" },
       el("div", { class: "row" },
-        el("div", null, el("div", { class: "row-title" }, "Theme"), el("div", { class: "row-sub" }, "Switches immediately across Main Window and Quick Picker")),
+        el("div", { class: "row-text" }, el("div", { class: "row-title" }, "Theme"), el("div", { class: "row-sub" }, "Switches immediately across Main Window and Quick Picker")),
         el("div", { class: "seg" }, ...themeModes.map(([m, label, ic]) =>
           btn(label, s.theme === m ? "active" : "", () => saveSettings({ theme: m }), null, ic)
         ))
@@ -160,26 +160,26 @@ function renderSettings(state, actions) {
     state.desktop && el("div", { class: "section-heading" }, "Desktop"),
     state.desktop && el("div", { class: "panel group-panel" },
       el("div", { class: "row" },
-        el("div", null, el("div", { class: "row-title" }, "Global Quick Picker"), el("div", { class: "row-sub" }, "Summon the floating search panel from any app")),
-        el("div", { class: "top-right" },
+        el("div", { class: "row-text" }, el("div", { class: "row-title" }, "Global Quick Picker"), el("div", { class: "row-sub" }, "Summon the floating search panel from any app")),
+        el("div", { class: "row-actions" },
           switchToggle(s.shortcutEnabled, (v) => saveSettings({ shortcutEnabled: v })),
           shortcutBox
         )
       ),
       el("div", { class: "row" },
-        el("div", null, el("div", { class: "row-title" }, "Start at Login"), el("div", { class: "row-sub" }, "Launch Prompts automatically when you sign in")),
+        el("div", { class: "row-text" }, el("div", { class: "row-title" }, "Start at Login"), el("div", { class: "row-sub" }, "Launch Prompts automatically when you sign in")),
         switchToggle(s.startAtLogin, (v) => saveSettings({ startAtLogin: v }))
       )
     ),
     el("div", { class: "section-heading" }, "Storage & Updates"),
     el("div", { class: "panel group-panel" },
       el("div", { class: "row" },
-        el("div", null, el("div", { class: "row-title" }, "Data Directory"), el("div", { class: "mono-path" }, state.dataDir)),
-        state.desktop && btn("Open Folder", "btn", () => api("POST", "/api/open-data-dir").catch((err) => toast(err.message, true)), null, "folderOpen")
+        el("div", { class: "row-text" }, el("div", { class: "row-title" }, "Data Directory"), el("div", { class: "mono-path" }, state.dataDir)),
+        state.desktop && btn("Open Folder", "btn row-btn", () => api("POST", "/api/open-data-dir").catch((err) => toast(err.message, true)), null, "folderOpen")
       ),
       el("div", { class: "row" },
-        el("div", null, el("div", { class: "row-title tabular" }, `Prompts v${state.version}`), updateStatus),
-        btn("Check for Updates", "btn", async () => {
+        el("div", { class: "row-text" }, el("div", { class: "row-title tabular" }, `Prompts v${state.version}`), updateStatus),
+        btn("Check for Updates", "btn row-btn", async () => {
           try { state.updateInfo = await api("GET", "/api/update"); actions.render(); } catch (err) { toast(err.message, true); }
         }, null, "refresh")
       )

@@ -74,7 +74,7 @@ function renderEditor(state, actions) {
       for (const name of selectedTags) {
         if (!state.tags.some((t) => t.name.toLowerCase() === name.toLowerCase())) await api("POST", "/api/tags", { name });
       }
-      const saved = cur ? await api("PUT", `/api/prompts/${cur.id}`, payload) : await api("POST", "/api/prompts", payload);
+      const saved = cur ? await api("PUT", `/api/prompts/${encodeURIComponent(cur.id)}`, payload) : await api("POST", "/api/prompts", payload);
       state.selectedId = saved.id;
       state.view = "detail";
       toast(cur ? "Prompt updated" : "Prompt created");
@@ -122,7 +122,9 @@ function renderSettings(state, actions) {
     onfocus: () => shortcutBox.replaceChildren(el("span", { class: "muted" }, "Press keys…")),
     onblur: () => shortcutBox.replaceChildren(...shortcutCaps(s.shortcut)),
     onkeydown: (e) => {
-      if (e.key === "Escape") { shortcutBox.blur(); return; }
+      if (e.key === "Tab") return;
+      e.stopPropagation();
+      if (e.key === "Escape") { e.preventDefault(); shortcutBox.blur(); return; }
       const combo = recordShortcut(e);
       if (combo) { shortcutBox.blur(); saveSettings({ shortcut: combo }); }
     },
@@ -133,7 +135,7 @@ function renderSettings(state, actions) {
     const u = state.updateInfo;
     updateStatus.replaceChildren(u.hasUpdate
       ? el("span", null, `v${u.latest} available · `, el("code", null, u.homebrew), u.url && " · ",
-          u.url && btn("Open Release", "btn sm ghost", () => (state.desktop ? api("POST", "/api/open-url", { url: u.url }) : window.open(u.url, "_blank", "noopener,noreferrer")), null, "external"))
+          u.url && btn("Open Release", "btn sm ghost", () => (state.desktop ? api("POST", "/api/open-url", { url: u.url }).catch((e) => toast(e.message, true)) : window.open(u.url, "_blank", "noopener,noreferrer")), null, "external"))
       : el("span", { class: "pill ok" }, icon("check", 12), `Up to date (v${u.current})`));
   } else {
     updateStatus.textContent = "Checks GitHub Releases without background polling";

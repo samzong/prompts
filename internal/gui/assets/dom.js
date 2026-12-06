@@ -53,7 +53,7 @@ function shortcutCaps(combo) {
   const map = IS_MAC
     ? { CmdOrCtrl: "⌘", Cmd: "⌘", Ctrl: "⌃", Alt: "⌥", Shift: "⇧", Space: "Space" }
     : { CmdOrCtrl: "Ctrl", Cmd: "Win", Ctrl: "Ctrl", Alt: "Alt", Shift: "Shift", Space: "Space" };
-  return combo.split("+").filter(Boolean).map((p) => el("kbd", null, map[p] || p));
+  return combo.split("+").filter(Boolean).map((p) => el("kbd", null, Object.hasOwn(map, p) ? map[p] : p));
 }
 
 function toast(msg, err) {

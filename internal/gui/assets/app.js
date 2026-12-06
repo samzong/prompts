@@ -3,7 +3,7 @@ const state = {
   settings: { shortcut: "CmdOrCtrl+Shift+P", shortcutEnabled: true, theme: "system", startAtLogin: false },
   version: "", dataDir: "", desktop: false,
   view: "list", folderId: "", tag: "", query: "", selectedId: "", editingId: "",
-  varValues: {}, updateInfo: null, copiedKey: "",
+  varValues: Object.create(null), updateInfo: null, copiedKey: "",
 };
 
 function mountStaticIcons() {
@@ -20,14 +20,21 @@ function mountStaticIcons() {
 mountStaticIcons();
 
 async function copyPrompt(id, variables, key) {
+  const k = key || id;
   try {
     const res = await api("POST", `/api/prompts/${encodeURIComponent(id)}/copy`, variables ? { variables } : {});
     if (!res.copied && navigator.clipboard) await navigator.clipboard.writeText(res.content);
-    state.copiedKey = key || id;
+    state.copiedKey = k;
     toast("Copied to clipboard");
     await reload(true);
     setTimeout(() => {
-      if (state.copiedKey === (key || id)) { state.copiedKey = ""; render(); }
+      if (state.copiedKey !== k) return;
+      state.copiedKey = "";
+      document.querySelectorAll(`[data-copy-key="${CSS.escape(k)}"]`).forEach((b) => {
+        b.classList.remove("copied");
+        if (b.dataset.copyPrimary === "1") b.classList.add("primary");
+        b.replaceChildren(icon("copy", 14), b.dataset.copyLabel || "Copy");
+      });
     }, 1200);
   } catch (e) { toast(e.message, true); }
 }
@@ -115,9 +122,9 @@ function renderSidebar() {
           const n = state.prompts.filter((p) => p.folderId === f.id).length;
           return navRow("folder", f.name, n, state.view === "list" && state.folderId === f.id,
             () => { state.view = "list"; state.folderId = f.id; state.tag = ""; render(); },
-            () => promptNameDialog("Rename Folder", f.name, (name) => api("PUT", `/api/folders/${f.id}`, { name })),
+            () => promptNameDialog("Rename Folder", f.name, (name) => api("PUT", `/api/folders/${encodeURIComponent(f.id)}`, { name })),
             () => confirmDelete("Delete Folder", `Remove folder "${f.name}"? Prompts stay uncategorized.`, async () => {
-              await api("DELETE", `/api/folders/${f.id}`);
+              await api("DELETE", `/api/folders/${encodeURIComponent(f.id)}`);
               if (state.folderId === f.id) state.folderId = "";
             })
           );
@@ -138,11 +145,11 @@ function renderSidebar() {
           navRow("hash", name, info.count, state.view === "list" && state.tag === name,
             () => { state.view = "list"; state.folderId = ""; state.tag = state.tag === name ? "" : name; render(); },
             info.id && (() => promptNameDialog("Rename Tag", name, async (next) => {
-              await api("PUT", `/api/tags/${info.id}`, { name: next });
+              await api("PUT", `/api/tags/${encodeURIComponent(info.id)}`, { name: next });
               if (state.tag === name) state.tag = next;
             })),
             info.id && (() => confirmDelete("Delete Tag", `Remove "#${name}" from all prompts?`, async () => {
-              await api("DELETE", `/api/tags/${info.id}`);
+              await api("DELETE", `/api/tags/${encodeURIComponent(info.id)}`);
               if (state.tag === name) state.tag = "";
             }))
           )
@@ -170,7 +177,7 @@ function renderList() {
   return el("div", { class: "prompt-list" }, ...items.map((p) => {
     const copied = state.copiedKey === p.id;
     const folderName = p.folderId ? folderMap.get(p.folderId) : "";
-    return el("div", { class: "card", onclick: () => { state.selectedId = p.id; state.varValues = {}; state.view = "detail"; render(); } },
+    return el("div", { class: "card", onclick: () => { state.selectedId = p.id; state.varValues = Object.create(null); state.view = "detail"; render(); } },
       el("div", { class: "card-main" },
         el("div", { class: "card-head" }, el("div", { class: "card-title" }, p.title)),
         el("p", { class: "card-snippet" }, p.description || p.content),
@@ -184,11 +191,11 @@ function renderList() {
         )
       ),
       el("div", { class: "card-actions" },
-        btn(copied ? "Copied" : "Copy", `btn sm${copied ? " copied" : ""}`, (e) => { e.stopPropagation(); copyPrompt(p.id, null, p.id); }, null, copied ? "check" : "copy"),
+        btn(copied ? "Copied" : "Copy", `btn sm${copied ? " copied" : ""}`, (e) => { e.stopPropagation(); copyPrompt(p.id, null, p.id); }, { "data-copy-key": p.id, "data-copy-label": "Copy" }, copied ? "check" : "copy"),
         btn(null, "icon-btn", (e) => { e.stopPropagation(); state.editingId = p.id; state.view = "editor"; render(); }, { title: "Edit" }, "edit"),
         btn(null, "icon-btn danger-txt", (e) => {
           e.stopPropagation();
-          confirmDelete("Delete Prompt", `Delete "${p.title}"?`, () => api("DELETE", `/api/prompts/${p.id}`));
+          confirmDelete("Delete Prompt", `Delete "${p.title}"?`, () => api("DELETE", `/api/prompts/${encodeURIComponent(p.id)}`));
         }, { title: "Delete" }, "trash")
       )
     );
@@ -218,10 +225,10 @@ function renderDetail() {
     el("div", { class: "panel-head" },
       el("span", { class: "panel-title" }, icon("prompt", 14), "Template"),
       el("div", { class: "card-actions", style: "opacity:1" },
-        btn(rawCopied ? "Copied" : "Copy Raw", rawCls, () => copyPrompt(p.id, null, `${p.id}:raw`), null, rawCopied ? "check" : "copy"),
+        btn(rawCopied ? "Copied" : "Copy Raw", rawCls, () => copyPrompt(p.id, null, `${p.id}:raw`), { "data-copy-key": `${p.id}:raw`, "data-copy-label": "Copy Raw", "data-copy-primary": vars.length === 0 ? "1" : "0" }, rawCopied ? "check" : "copy"),
         btn("Edit", "btn sm", () => { state.editingId = p.id; state.view = "editor"; render(); }, null, "edit"),
         btn(null, "icon-btn danger-txt", () => confirmDelete("Delete Prompt", `Delete "${p.title}"?`, async () => {
-          await api("DELETE", `/api/prompts/${p.id}`);
+          await api("DELETE", `/api/prompts/${encodeURIComponent(p.id)}`);
           state.view = "list";
         }), { title: "Delete" }, "trash")
       )
@@ -235,7 +242,7 @@ function renderDetail() {
   const right = el("div", { class: "panel", style: "margin:0" },
     el("div", { class: "panel-head" },
       el("span", { class: "panel-title" }, icon("braces", 14), "Fill Variables"),
-      btn(fillCopied ? "Copied" : "Copy Filled", `btn sm${fillCopied ? " copied" : " primary"}`, () => copyPrompt(p.id, state.varValues, `${p.id}:fill`), null, fillCopied ? "check" : "copy")
+      btn(fillCopied ? "Copied" : "Copy Filled", `btn sm${fillCopied ? " copied" : " primary"}`, () => copyPrompt(p.id, state.varValues, `${p.id}:fill`), { "data-copy-key": `${p.id}:fill`, "data-copy-label": "Copy Filled", "data-copy-primary": "1" }, fillCopied ? "check" : "copy")
     ),
     ...vars.map((v) => el("div", { class: "field" }, el("label", null, `{${v}}`),
       el("input", {

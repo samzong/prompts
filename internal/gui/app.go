@@ -40,7 +40,7 @@ func Run(st *store.Store, version string) error {
 	handler := api.New(st, h, assets.FS, version)
 	h.app = application.New(application.Options{
 		Name:        "Prompts",
-		Description: "System-level prompt manager",
+		Description: "System-level prompt launcher",
 		Icon:        appIcon,
 		Assets:      application.AssetOptions{Handler: handler},
 		Mac: application.MacOptions{
@@ -94,7 +94,7 @@ func (h *host) setupTray() {
 	menu := h.app.NewMenu()
 	menu.Add("Quick Picker").OnClick(func(*application.Context) { h.togglePicker() })
 	menu.Add("Open Prompts").OnClick(func(*application.Context) { h.showMain() })
-	menu.Add("Open Data Folder").OnClick(func(*application.Context) { _ = h.OpenDataDir(h.store.Dir()) })
+	menu.Add("Open Config Folder").OnClick(func(*application.Context) { _ = h.OpenDataDir(h.store.Dir()) })
 	menu.AddSeparator()
 	menu.Add("Quit").OnClick(func(*application.Context) { h.app.Quit() })
 
@@ -155,14 +155,14 @@ func (h *host) ensurePicker() *application.WebviewWindow {
 		Title:           "Quick Picker",
 		URL:             "/picker.html",
 		Width:           580,
-		Height:          380,
+		Height:          400,
 		MinWidth:        440,
-		MinHeight:       200,
+		MinHeight:       220,
 		Frameless:       true,
 		AlwaysOnTop:     true,
 		Hidden:          true,
 		HideOnFocusLost: true,
-		HideOnEscape:    true,
+		HideOnEscape:    false,
 		InitialPosition: application.WindowCentered,
 		Mac: application.MacWindow{
 			CornerRadius: 12,
@@ -191,8 +191,10 @@ func (h *host) togglePicker() {
 		w := h.ensurePicker()
 		if w.IsVisible() {
 			w.Hide()
+			restoreFrontApp()
 			return
 		}
+		rememberFrontApp()
 		w.Show()
 		w.Focus()
 		w.ExecJS("window.promptsPickerWake && window.promptsPickerWake()")
@@ -218,11 +220,50 @@ func (h *host) notifyChanged() {
 
 func (h *host) IsDesktop() bool { return true }
 
+func (h *host) ReadClipboard() string {
+	text, _ := h.app.Clipboard.Text()
+	return text
+}
+
 func (h *host) Copy(text string) error {
 	if !h.app.Clipboard.SetText(text) {
 		return errors.New("clipboard copy failed")
 	}
 	return nil
+}
+
+func (h *host) Paste(text string) (bool, bool, error) {
+	prevClip, hadPrev := h.app.Clipboard.Text()
+	if !h.app.Clipboard.SetText(text) {
+		return false, false, errors.New("clipboard copy failed")
+	}
+	canPaste := runtime.GOOS == "darwin" && axTrusted(false)
+	needsAX := runtime.GOOS == "darwin" && !canPaste
+	if h.started.Load() {
+		application.InvokeAsync(func() {
+			h.mu.Lock()
+			p := h.picker
+			h.mu.Unlock()
+			if p != nil {
+				p.Hide()
+			}
+			restoreFrontApp()
+			if !canPaste {
+				return
+			}
+			go func() {
+				time.Sleep(110 * time.Millisecond)
+				sendCmdV()
+				if hadPrev && prevClip != text {
+					time.Sleep(350 * time.Millisecond)
+					if cur, ok := h.app.Clipboard.Text(); ok && cur == text {
+						h.app.Clipboard.SetText(prevClip)
+					}
+				}
+			}()
+		})
+	}
+	return canPaste, needsAX, nil
 }
 
 func (h *host) HidePicker() {
@@ -236,7 +277,34 @@ func (h *host) HidePicker() {
 		if p != nil {
 			p.Hide()
 		}
+		restoreFrontApp()
 	})
+}
+
+func (h *host) AccessibilityTrusted() bool {
+	return axTrusted(false)
+}
+
+func (h *host) PromptAccessibility() bool {
+	return axTrusted(true)
+}
+
+func (h *host) PickSourceDir() (string, error) {
+	if !h.started.Load() {
+		return "", errors.New("app not ready")
+	}
+	dialog := h.app.Dialog.OpenFile().
+		SetTitle("Add Prompt Folder").
+		CanChooseDirectories(true).
+		CanChooseFiles(false).
+		ShowHiddenFiles(true)
+	h.mu.Lock()
+	m := h.mainWin
+	h.mu.Unlock()
+	if m != nil {
+		dialog.AttachToWindow(m)
+	}
+	return dialog.PromptForSingleSelection()
 }
 
 func (h *host) OpenDataDir(dir string) error {
@@ -248,6 +316,27 @@ func (h *host) OpenDataDir(dir string) error {
 	default:
 		return exec.Command("xdg-open", dir).Start()
 	}
+}
+
+func (h *host) ApplyShortcut(shortcut string, enabled bool) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	prev := h.shortcut
+	if prev != "" {
+		_ = h.app.GlobalShortcut.Unregister(prev)
+		h.shortcut = ""
+	}
+	if !enabled || shortcut == "" {
+		return nil
+	}
+	if err := h.app.GlobalShortcut.Register(shortcut, h.togglePicker); err != nil {
+		if prev != "" && h.app.GlobalShortcut.Register(prev, h.togglePicker) == nil {
+			h.shortcut = prev
+		}
+		return err
+	}
+	h.shortcut = shortcut
+	return nil
 }
 
 func (h *host) ApplyTheme(theme string) {
@@ -280,25 +369,4 @@ func themeBG(theme string) (application.RGBA, bool) {
 	default:
 		return application.RGBA{}, false
 	}
-}
-
-func (h *host) ApplyShortcut(shortcut string, enabled bool) error {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	prev := h.shortcut
-	if prev != "" {
-		_ = h.app.GlobalShortcut.Unregister(prev)
-		h.shortcut = ""
-	}
-	if !enabled || shortcut == "" {
-		return nil
-	}
-	if err := h.app.GlobalShortcut.Register(shortcut, h.togglePicker); err != nil {
-		if prev != "" && h.app.GlobalShortcut.Register(prev, h.togglePicker) == nil {
-			h.shortcut = prev
-		}
-		return err
-	}
-	h.shortcut = shortcut
-	return nil
 }

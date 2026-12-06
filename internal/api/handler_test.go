@@ -13,21 +13,37 @@ import (
 
 type fakeHost struct {
 	desktop     bool
+	clipboard   string
 	copied      string
+	pasted      string
+	axTrusted   bool
 	shortcut    string
 	enabled     bool
 	shortcutErr error
 	theme       string
+	pickedDir   string
 }
 
-func (f *fakeHost) IsDesktop() bool { return f.desktop }
+func (f *fakeHost) IsDesktop() bool       { return f.desktop }
+func (f *fakeHost) ReadClipboard() string { return f.clipboard }
 func (f *fakeHost) Copy(text string) error {
 	f.copied = text
 	return nil
 }
-func (f *fakeHost) HidePicker()              {}
-func (f *fakeHost) OpenDataDir(string) error { return nil }
-func (f *fakeHost) ApplyTheme(theme string)  { f.theme = theme }
+func (f *fakeHost) Paste(text string) (bool, bool, error) {
+	f.copied = text
+	if !f.axTrusted {
+		return false, true, nil
+	}
+	f.pasted = text
+	return true, false, nil
+}
+func (f *fakeHost) HidePicker()                   {}
+func (f *fakeHost) OpenDataDir(string) error      { return nil }
+func (f *fakeHost) PickSourceDir() (string, error) { return f.pickedDir, nil }
+func (f *fakeHost) AccessibilityTrusted() bool    { return f.axTrusted }
+func (f *fakeHost) PromptAccessibility() bool     { return f.axTrusted }
+func (f *fakeHost) ApplyTheme(theme string)       { f.theme = theme }
 func (f *fakeHost) ApplyShortcut(shortcut string, enabled bool) error {
 	if f.shortcutErr != nil {
 		return f.shortcutErr
@@ -37,13 +53,13 @@ func (f *fakeHost) ApplyShortcut(shortcut string, enabled bool) error {
 	return nil
 }
 
-func TestAPICRUDSearchCopyAndSecurityGuards(t *testing.T) {
+func TestAPICRUDSearchPasteAndSecurityGuards(t *testing.T) {
 	st, err := store.Open(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer st.Close()
-	host := &fakeHost{desktop: true}
+	host := &fakeHost{desktop: true, clipboard: "panic: nil pointer", axTrusted: true}
 	h := New(st, host, nil, "0.2.0")
 
 	badReq := httptest.NewRequest(http.MethodPost, "/api/prompts", bytes.NewBufferString(`{"title":"x","content":"y"}`))
@@ -55,7 +71,7 @@ func TestAPICRUDSearchCopyAndSecurityGuards(t *testing.T) {
 		t.Fatalf("expected 403 for cross-origin POST, got %d", badRec.Code)
 	}
 
-	req := httptest.NewRequest(http.MethodPost, "/api/prompts", bytes.NewBufferString(`{"title":"Go Review","content":"Audit {pkg}","tags":["go"]}`))
+	req := httptest.NewRequest(http.MethodPost, "/api/prompts", bytes.NewBufferString(`{"title":"debug","content":"Audit {pkg}: {clipboard}","tags":["go"]}`))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Origin", "http://wails.localhost")
 	rec := httptest.NewRecorder()
@@ -68,7 +84,7 @@ func TestAPICRUDSearchCopyAndSecurityGuards(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	searchReq := httptest.NewRequest(http.MethodGet, "/api/search?q=go&limit=10", nil)
+	searchReq := httptest.NewRequest(http.MethodGet, "/api/search?q=debug&limit=10", nil)
 	searchRec := httptest.NewRecorder()
 	h.ServeHTTP(searchRec, searchReq)
 	if searchRec.Code != http.StatusOK {
@@ -82,21 +98,30 @@ func TestAPICRUDSearchCopyAndSecurityGuards(t *testing.T) {
 		t.Fatalf("unexpected search results: %+v", results)
 	}
 
-	chunkedCopy := httptest.NewRequest(http.MethodPost, "/api/prompts/"+created.ID+"/copy", bytes.NewBufferString(`{"variables":{"pkg":"store"}}`))
-	chunkedCopy.ContentLength = -1
-	chunkedCopy.Header.Set("Content-Type", "application/json")
-	copyRec := httptest.NewRecorder()
-	h.ServeHTTP(copyRec, chunkedCopy)
-	if copyRec.Code != http.StatusOK || host.copied != "Audit store" {
-		t.Fatalf("expected chunked copy decode, got %d / copied=%q", copyRec.Code, host.copied)
+	pasteReq := httptest.NewRequest(http.MethodPost, "/api/prompts/"+created.ID+"/copy", bytes.NewBufferString(`{"variables":{"pkg":"store"},"paste":true}`))
+	pasteReq.ContentLength = -1
+	pasteReq.Header.Set("Content-Type", "application/json")
+	pasteRec := httptest.NewRecorder()
+	h.ServeHTTP(pasteRec, pasteReq)
+	if pasteRec.Code != http.StatusOK || host.copied != "Audit store: panic: nil pointer" {
+		t.Fatalf("expected clipboard injection + copy/paste, got %d / copied=%q", pasteRec.Code, host.copied)
 	}
 
-	themeReq := httptest.NewRequest(http.MethodPut, "/api/settings", bytes.NewBufferString(`{"shortcut":"CmdOrCtrl+Shift+P","shortcutEnabled":true,"theme":"light"}`))
+	themeReq := httptest.NewRequest(http.MethodPut, "/api/settings", bytes.NewBufferString(`{"shortcut":"CmdOrCtrl+Shift+P","shortcutEnabled":true,"autoPaste":true,"theme":"light"}`))
 	themeReq.Header.Set("Content-Type", "application/json")
 	themeRec := httptest.NewRecorder()
 	h.ServeHTTP(themeRec, themeReq)
 	if themeRec.Code != http.StatusOK || host.theme != "light" {
 		t.Fatalf("expected theme callback, got %d / theme=%q", themeRec.Code, host.theme)
+	}
+
+	extraDir := t.TempDir()
+	addSrc := httptest.NewRequest(http.MethodPost, "/api/sources", bytes.NewBufferString(`{"path":`+jsonString(extraDir)+`}`))
+	addSrc.Header.Set("Content-Type", "application/json")
+	addRec := httptest.NewRecorder()
+	h.ServeHTTP(addRec, addSrc)
+	if addRec.Code != http.StatusCreated {
+		t.Fatalf("expected 201 on addSource, got %d: %s", addRec.Code, addRec.Body.String())
 	}
 
 	host.shortcutErr = errors.New("shortcut already taken")
@@ -110,6 +135,11 @@ func TestAPICRUDSearchCopyAndSecurityGuards(t *testing.T) {
 	if st.Settings().Shortcut == "CmdOrCtrl+Shift+X" {
 		t.Fatal("failed shortcut update must not persist")
 	}
+}
+
+func jsonString(s string) string {
+	b, _ := json.Marshal(s)
+	return string(b)
 }
 
 func TestWebModeBlocksNullOriginTextPlainCrossSiteAndDNSRebind(t *testing.T) {

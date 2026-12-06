@@ -131,16 +131,16 @@ func runList(args []string) error {
 		return err
 	}
 	defer st.Close()
-	folderID := *folder
-	if folderID != "" {
-		for _, f := range st.Snapshot().Folders {
-			if f.ID == folderID || strings.EqualFold(f.Name, folderID) {
-				folderID = f.ID
+	source := *folder
+	if source != "" {
+		for _, src := range st.Snapshot().Sources {
+			if src.Path == source || strings.EqualFold(src.Name, source) {
+				source = src.Path
 				break
 			}
 		}
 	}
-	return printResults(st.Search("", folderID, *tag, 0), *asJSON)
+	return printResults(st.Search("", source, *tag, 0), *asJSON)
 }
 
 func runSearch(args []string) error {

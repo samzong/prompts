@@ -23,11 +23,13 @@ function recordShortcut(e) {
 function renderEditor(state, actions) {
   const cur = state.prompts.find((x) => x.id === state.editingId);
   let selectedTags = [...(cur?.tags || [])];
-  const titleIn = el("input", { type: "text", class: "title-input", value: cur?.title || "", placeholder: "Prompt title", required: true });
-  const folderSel = el("select", null, el("option", { value: "" }, "No folder"),
-    ...state.folders.map((f) => el("option", { value: f.id, selected: (cur ? cur.folderId : state.folderId) === f.id }, f.name))
+  const validSources = state.sources.filter((s) => s.valid);
+  const defaultSrc = cur ? cur.source : (state.source || validSources[0]?.path || "");
+  const titleIn = el("input", { type: "text", class: "title-input", value: cur?.title || "", placeholder: "Prompt title or command name", required: true });
+  const sourceSel = el("select", null,
+    ...validSources.map((s) => el("option", { value: s.path, selected: defaultSrc === s.path }, `${s.name} (${s.path})`))
   );
-  const contentIn = el("textarea", { placeholder: "Write your prompt here. Use {variable} placeholders for dynamic inputs." }, cur?.content || "");
+  const contentIn = el("textarea", { placeholder: "Write your prompt in Markdown. Use {variable} for inputs, {clipboard} or {date} for auto values." }, cur?.content || "");
   const varsRow = el("div", { class: "card-meta" });
   const tagsBox = el("div", { class: "tag-picker" });
   const newTagIn = el("input", {
@@ -43,7 +45,11 @@ function renderEditor(state, actions) {
     },
   });
   const renderVars = () => {
-    varsRow.replaceChildren(...extractVariables(contentIn.value).map((v) => el("span", { class: "pill var" }, `{${v}}`)));
+    const txt = contentIn.value;
+    const pills = extractVariables(txt).map((v) => el("span", { class: "pill var" }, `{${v}}`));
+    if (/\{\s*clipboard\s*\}/i.test(txt)) pills.push(el("span", { class: "pill" }, "{clipboard}"));
+    if (/\{\s*date\s*\}/i.test(txt)) pills.push(el("span", { class: "pill" }, "{date}"));
+    varsRow.replaceChildren(...pills);
   };
   const renderTags = () => {
     const names = [...new Set([...state.prompts.flatMap((p) => p.tags || []), ...selectedTags])].sort();
@@ -61,20 +67,26 @@ function renderEditor(state, actions) {
 
   const save = async (e) => {
     if (e) e.preventDefault();
-    const payload = { title: titleIn.value.trim(), description: cur?.description || "", content: contentIn.value.trim(), folderId: folderSel.value, tags: selectedTags };
+    const payload = {
+      title: titleIn.value.trim(),
+      description: cur?.description || "",
+      content: contentIn.value.trim(),
+      source: sourceSel.value || defaultSrc,
+      tags: selectedTags,
+    };
     if (!payload.title || !payload.content) return toast("Title and content are required", true);
     try {
       const saved = cur ? await api("PUT", `/api/prompts/${encodeURIComponent(cur.id)}`, payload) : await api("POST", "/api/prompts", payload);
       state.selectedId = saved.id;
       state.view = "detail";
-      toast(cur ? "Prompt updated" : "Prompt created");
+      toast(cur ? "Saved to Markdown" : "Created Markdown file");
       await actions.reload();
     } catch (err) { toast(err.message, true); }
   };
 
   const form = el("form", { class: "panel", onsubmit: save },
     el("div", { class: "field" }, el("label", null, "Title"), titleIn),
-    el("div", { class: "field" }, el("label", null, "Folder"), el("div", { class: "select-wrap" }, folderSel, el("span", { class: "select-ic" }, icon("chevronDown", 14)))),
+    validSources.length > 0 && el("div", { class: "field" }, el("label", null, "Source Folder"), el("div", { class: "select-wrap" }, sourceSel, el("span", { class: "select-ic" }, icon("chevronDown", 14)))),
     el("div", { class: "field" }, el("label", null, "Tags"), tagsBox),
     el("div", { class: "field" }, el("label", null, "Content"), contentIn),
     el("div", { class: "editor-foot" },
@@ -123,6 +135,8 @@ function renderSettings(state, actions) {
     ["dark", "Dark", "moon"],
   ];
 
+  const isMacDesktop = state.desktop && state.platform === "darwin";
+
   return el("div", null,
     el("div", { class: "section-heading" }, "Appearance"),
     el("div", { class: "panel group-panel" },
@@ -136,10 +150,31 @@ function renderSettings(state, actions) {
     state.desktop && el("div", { class: "section-heading" }, "Desktop"),
     state.desktop && el("div", { class: "panel group-panel" },
       el("div", { class: "row" },
-        el("div", { class: "row-text" }, el("div", { class: "row-title" }, "Global Quick Picker"), el("div", { class: "row-sub" }, "Summon the floating search panel from any app")),
+        el("div", { class: "row-text" }, el("div", { class: "row-title" }, "Global Quick Picker"), el("div", { class: "row-sub" }, "Summon the floating launcher from any app")),
         el("div", { class: "row-actions" },
           switchToggle(s.shortcutEnabled, (v) => saveSettings({ shortcutEnabled: v })),
           shortcutBox
+        )
+      ),
+      isMacDesktop && el("div", { class: "row" },
+        el("div", { class: "row-text" },
+          el("div", { class: "row-title" }, "Auto-Paste on Enter"),
+          el("div", { class: "row-sub" }, state.axTrusted
+            ? "Pastes directly into the previous app and restores clipboard"
+            : "Grant macOS Accessibility permission to paste directly on Enter")
+        ),
+        el("div", { class: "row-actions" },
+          state.axTrusted
+            ? el("span", { class: "pill ok" }, icon("check", 12), "Granted")
+            : btn("Grant Permission", "btn", async () => {
+                try {
+                  const res = await api("POST", "/api/accessibility/prompt");
+                  state.axTrusted = !!res.trusted;
+                  toast(state.axTrusted ? "Accessibility granted" : "Enable Prompts in System Settings → Accessibility");
+                  actions.render();
+                } catch (err) { toast(err.message, true); }
+              }),
+          switchToggle(s.autoPaste, (v) => saveSettings({ autoPaste: v }))
         )
       ),
       el("div", { class: "row" },
@@ -147,10 +182,30 @@ function renderSettings(state, actions) {
         switchToggle(s.startAtLogin, (v) => saveSettings({ startAtLogin: v }))
       )
     ),
+    el("div", { class: "section-heading" }, "Prompt Folders"),
+    el("div", { class: "panel group-panel" },
+      ...state.sources.map((src) => el("div", { class: "row" },
+        el("div", { class: "row-text" },
+          el("div", { class: "row-title" }, src.name, " ", el("span", { class: "muted tabular" }, `(${src.count})`)),
+          el("div", { class: "mono-path" }, src.path)
+        ),
+        el("div", { class: "row-actions" },
+          state.desktop && btn(null, "icon-btn", () => api("POST", "/api/open-data-dir", { path: src.path }).catch((err) => toast(err.message, true)), { title: "Open in Finder" }, "folderOpen"),
+          btn("Unmount", "btn sm ghost danger-txt", () => actions.confirmDelete("Unmount Folder", `Remove "${src.name}" from Prompts? Markdown files on disk are not deleted.`, async () => {
+            await api("DELETE", "/api/sources", { path: src.path });
+            if (state.source === src.path) state.source = "";
+          }))
+        )
+      )),
+      el("div", { class: "row" },
+        el("div", { class: "row-text" }, el("div", { class: "row-title" }, "Mount Markdown Folder"), el("div", { class: "row-sub" }, "Reads *.md files live without polluting Git history")),
+        btn("Add Folder", "btn row-btn", actions.addSourceFolder, null, "plus")
+      )
+    ),
     el("div", { class: "section-heading" }, "Storage"),
     el("div", { class: "panel group-panel" },
       el("div", { class: "row" },
-        el("div", { class: "row-text" }, el("div", { class: "row-title" }, "Data Directory"), el("div", { class: "mono-path" }, state.dataDir)),
+        el("div", { class: "row-text" }, el("div", { class: "row-title" }, "Config Directory"), el("div", { class: "mono-path" }, state.dataDir)),
         state.desktop && btn("Open Folder", "btn row-btn", () => api("POST", "/api/open-data-dir").catch((err) => toast(err.message, true)), null, "folderOpen")
       ),
       el("div", { class: "row" },

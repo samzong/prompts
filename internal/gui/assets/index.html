@@ -5,44 +5,47 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <title>Prompts</title>
+<link rel="stylesheet" href="/tokens.css">
 <link rel="stylesheet" href="/app.css">
 </head>
 <body>
 <div class="shell" id="shell">
   <aside class="sidebar" id="sidebar">
     <div class="side-head">
-      <span class="brand">Prompts</span>
-      <button class="icon-btn" id="btnHideSide" title="Toggle sidebar">«</button>
+      <div class="brand-lockup" id="brandLockup"><span class="brand-name">Prompts</span></div>
+      <button type="button" class="icon-btn" id="btnHideSide" title="Hide sidebar"></button>
     </div>
     <div class="side-body">
       <div class="nav-group" id="navBase"></div>
       <div class="nav-section">
-        <div class="nav-label"><span>Folders</span><button class="icon-btn" id="btnAddFolder" title="New folder">+</button></div>
+        <div class="nav-label"><span>Folders</span><button type="button" class="icon-btn" id="btnAddFolder" title="New folder"></button></div>
         <div class="nav-group" id="navFolders"></div>
       </div>
       <div class="nav-section">
-        <div class="nav-label"><span>Tags</span><button class="icon-btn" id="btnAddTag" title="New tag">+</button></div>
+        <div class="nav-label"><span>Tags</span><button type="button" class="icon-btn" id="btnAddTag" title="New tag"></button></div>
         <div class="nav-group" id="navTags"></div>
       </div>
     </div>
     <div class="side-foot">
-      <button class="nav-item" id="btnSettings">Settings</button>
-      <div class="meta-line" id="sideStats"></div>
+      <button type="button" class="nav-item" id="btnSettings"></button>
+      <div class="side-stats" id="sideStats"></div>
     </div>
   </aside>
 
   <div class="workspace">
     <header class="topbar">
       <div class="top-left">
-        <button class="icon-btn" id="btnShowSide" title="Show sidebar" hidden>»</button>
-        <button class="btn ghost" id="btnBack" hidden>← Back</button>
+        <button type="button" class="icon-btn" id="btnShowSide" title="Show sidebar" hidden></button>
+        <button type="button" class="btn ghost sm" id="btnBack" hidden></button>
         <h1 class="view-title" id="viewTitle">All Prompts</h1>
       </div>
       <div class="top-right">
         <div class="search-wrap" id="searchWrap">
-          <input id="searchInput" type="search" placeholder="Search prompts… (/)" autocomplete="off" spellcheck="false">
+          <span class="search-ic" id="searchIcon"></span>
+          <input id="searchInput" type="search" placeholder="Search prompts…" autocomplete="off" spellcheck="false">
+          <kbd class="search-kbd" id="searchKbd">/</kbd>
         </div>
-        <button class="btn primary" id="btnNewPrompt">+ New Prompt</button>
+        <button type="button" class="btn primary" id="btnNewPrompt"></button>
       </div>
     </header>
     <main class="main" id="main"></main>
@@ -72,7 +75,9 @@
 </dialog>
 
 <div class="toast-stack" id="toasts"></div>
+<script src="/icons.js"></script>
 <script src="/dom.js"></script>
+<script src="/views.js"></script>
 <script src="/app.js"></script>
 </body>
 </html>

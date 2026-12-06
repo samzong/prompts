@@ -5,19 +5,27 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <title>Quick Picker</title>
+<link rel="stylesheet" href="/tokens.css">
 <link rel="stylesheet" href="/app.css">
 </head>
 <body class="picker-body">
 <div class="picker">
   <div class="picker-top" style="--wails-draggable:drag">
+    <span class="picker-ic" id="pickerSearchIcon"></span>
     <input id="q" class="picker-input" style="--wails-draggable:no-drag" type="text" placeholder="Search prompts…" autocomplete="off" spellcheck="false" autofocus>
+    <kbd class="kbd-hint">Esc</kbd>
   </div>
   <div class="picker-list" id="list"></div>
   <div class="picker-foot">
-    <span>↑↓ Navigate · ⏎ Copy · Esc Close</span>
-    <span id="count"></span>
+    <div class="picker-hints">
+      <span><kbd>↑</kbd><kbd>↓</kbd> Navigate</span>
+      <span><kbd>⏎</kbd> Copy</span>
+      <span><kbd>Esc</kbd> Close</span>
+    </div>
+    <span class="tabular" id="count"></span>
   </div>
 </div>
+<script src="/icons.js"></script>
 <script src="/dom.js"></script>
 <script src="/picker.js"></script>
 </body>

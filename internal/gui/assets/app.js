@@ -2,15 +2,40 @@ const state = {
   prompts: [], folders: [], tags: [],
   settings: { shortcut: "CmdOrCtrl+Shift+P", shortcutEnabled: true, theme: "system", startAtLogin: false },
   version: "", dataDir: "", desktop: false,
-  view: "list", folderId: "", tag: "", query: "", selectedId: "", editingId: "", varValues: {}, updateInfo: null,
+  view: "list", folderId: "", tag: "", query: "", selectedId: "", editingId: "",
+  varValues: Object.create(null), updateInfo: null, copiedKey: "",
 };
 
-async function copyPrompt(id, variables) {
+function mountStaticIcons() {
+  $("#brandLockup").prepend(el("span", { class: "brand-mark" }, icon("logo", 14)));
+  $("#btnHideSide").replaceChildren(icon("sidebar", 15));
+  $("#btnShowSide").replaceChildren(icon("sidebar", 15));
+  $("#btnAddFolder").replaceChildren(icon("plus", 14));
+  $("#btnAddTag").replaceChildren(icon("plus", 14));
+  $("#btnSettings").replaceChildren(icon("sliders", 15), el("span", { class: "nav-item-text" }, "Settings"));
+  $("#btnBack").replaceChildren(icon("back", 14), "Back");
+  $("#searchIcon").replaceChildren(icon("search", 14));
+  $("#btnNewPrompt").replaceChildren(icon("plus", 14), "New Prompt");
+}
+mountStaticIcons();
+
+async function copyPrompt(id, variables, key) {
+  const k = key || id;
   try {
     const res = await api("POST", `/api/prompts/${encodeURIComponent(id)}/copy`, variables ? { variables } : {});
     if (!res.copied && navigator.clipboard) await navigator.clipboard.writeText(res.content);
+    state.copiedKey = k;
     toast("Copied to clipboard");
-    await reload();
+    await reload(true);
+    setTimeout(() => {
+      if (state.copiedKey !== k) return;
+      state.copiedKey = "";
+      document.querySelectorAll(`[data-copy-key="${CSS.escape(k)}"]`).forEach((b) => {
+        b.classList.remove("copied");
+        if (b.dataset.copyPrimary === "1") b.classList.add("primary");
+        b.replaceChildren(icon("copy", 14), b.dataset.copyLabel || "Copy");
+      });
+    }, 1200);
   } catch (e) { toast(e.message, true); }
 }
 
@@ -21,10 +46,7 @@ async function reload(preserveEditor = false) {
     settings: data.settings || state.settings, version: data.version || "", dataDir: data.dataDir || "", desktop: !!data.desktop,
   });
   applyTheme(state.settings.theme);
-  if (preserveEditor && state.view === "editor") {
-    renderSidebar();
-    return;
-  }
+  if (preserveEditor && state.view === "editor") { renderSidebar(); return; }
   render();
 }
 window.promptsReload = () => reload(true);
@@ -71,53 +93,70 @@ function confirmDelete(title, message, onConfirm) {
   dlg.showModal();
 }
 
-function navRow(label, count, active, onClick, onRename, onDelete) {
+function navRow(icName, label, count, active, onClick, onRename, onDelete) {
   return el("div", { class: `nav-item${active ? " active" : ""}`, onclick: onClick },
+    icon(icName, 14),
     el("span", { class: "nav-item-text" }, label),
     (onRename || onDelete) && el("span", { class: "nav-item-actions" },
-      onRename && btn("✎", "icon-btn", (e) => { e.stopPropagation(); onRename(); }, { title: "Rename" }),
-      onDelete && btn("×", "icon-btn", (e) => { e.stopPropagation(); onDelete(); }, { title: "Delete" })
+      onRename && btn(null, "icon-btn", (e) => { e.stopPropagation(); onRename(); }, { title: "Rename" }, "edit"),
+      onDelete && btn(null, "icon-btn danger-txt", (e) => { e.stopPropagation(); onDelete(); }, { title: "Delete" }, "trash")
     ),
-    el("span", { class: "muted" }, count)
+    el("span", { class: "nav-count" }, count)
   );
 }
 
 function renderSidebar() {
   const uncat = state.prompts.filter((p) => (!p.tags || p.tags.length === 0) && !p.folderId).length;
   $("#navBase").replaceChildren(
-    navRow("All", state.prompts.length, state.view === "list" && !state.folderId && !state.tag, () => { state.view = "list"; state.folderId = ""; state.tag = ""; render(); }),
-    navRow("Uncategorized", uncat, state.view === "list" && state.tag === "__uncategorized__", () => { state.view = "list"; state.folderId = ""; state.tag = "__uncategorized__"; render(); })
+    navRow("layers", "All Prompts", state.prompts.length, state.view === "list" && !state.folderId && !state.tag, () => {
+      state.view = "list"; state.folderId = ""; state.tag = ""; render();
+    }),
+    navRow("inbox", "Uncategorized", uncat, state.view === "list" && state.tag === "__uncategorized__", () => {
+      state.view = "list"; state.folderId = ""; state.tag = "__uncategorized__"; render();
+    })
   );
-  $("#navFolders").replaceChildren(...state.folders.map((f) => {
-    const n = state.prompts.filter((p) => p.folderId === f.id).length;
-    return navRow(f.name, n, state.view === "list" && state.folderId === f.id,
-      () => { state.view = "list"; state.folderId = f.id; state.tag = ""; render(); },
-      () => promptNameDialog("Rename Folder", f.name, (name) => api("PUT", `/api/folders/${f.id}`, { name })),
-      () => confirmDelete("Delete Folder", `Remove folder "${f.name}"? Prompts stay uncategorized.`, async () => {
-        await api("DELETE", `/api/folders/${f.id}`);
-        if (state.folderId === f.id) state.folderId = "";
-      })
-    );
-  }));
+
+  $("#navFolders").replaceChildren(
+    ...(state.folders.length
+      ? state.folders.map((f) => {
+          const n = state.prompts.filter((p) => p.folderId === f.id).length;
+          return navRow("folder", f.name, n, state.view === "list" && state.folderId === f.id,
+            () => { state.view = "list"; state.folderId = f.id; state.tag = ""; render(); },
+            () => promptNameDialog("Rename Folder", f.name, (name) => api("PUT", `/api/folders/${encodeURIComponent(f.id)}`, { name })),
+            () => confirmDelete("Delete Folder", `Remove folder "${f.name}"? Prompts stay uncategorized.`, async () => {
+              await api("DELETE", `/api/folders/${encodeURIComponent(f.id)}`);
+              if (state.folderId === f.id) state.folderId = "";
+            })
+          );
+        })
+      : [el("div", { class: "nav-empty" }, "No folders")])
+  );
+
   const tagCounts = new Map(state.tags.map((t) => [t.name, { id: t.id, count: 0 }]));
   for (const p of state.prompts) for (const name of p.tags || []) {
     const item = tagCounts.get(name) || { id: "", count: 0 };
     item.count++;
     tagCounts.set(name, item);
   }
-  $("#navTags").replaceChildren(...[...tagCounts.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([name, info]) =>
-    navRow(`#${name}`, info.count, state.view === "list" && state.tag === name,
-      () => { state.view = "list"; state.folderId = ""; state.tag = state.tag === name ? "" : name; render(); },
-      info.id && (() => promptNameDialog("Rename Tag", name, async (next) => {
-        await api("PUT", `/api/tags/${info.id}`, { name: next });
-        if (state.tag === name) state.tag = next;
-      })),
-      info.id && (() => confirmDelete("Delete Tag", `Remove "#${name}" from all prompts?`, async () => {
-        await api("DELETE", `/api/tags/${info.id}`);
-        if (state.tag === name) state.tag = "";
-      }))
-    )
-  ));
+  const tagEntries = [...tagCounts.entries()].sort(([a], [b]) => a.localeCompare(b));
+  $("#navTags").replaceChildren(
+    ...(tagEntries.length
+      ? tagEntries.map(([name, info]) =>
+          navRow("hash", name, info.count, state.view === "list" && state.tag === name,
+            () => { state.view = "list"; state.folderId = ""; state.tag = state.tag === name ? "" : name; render(); },
+            info.id && (() => promptNameDialog("Rename Tag", name, async (next) => {
+              await api("PUT", `/api/tags/${encodeURIComponent(info.id)}`, { name: next });
+              if (state.tag === name) state.tag = next;
+            })),
+            info.id && (() => confirmDelete("Delete Tag", `Remove "#${name}" from all prompts?`, async () => {
+              await api("DELETE", `/api/tags/${encodeURIComponent(info.id)}`);
+              if (state.tag === name) state.tag = "";
+            }))
+          )
+        )
+      : [el("div", { class: "nav-empty" }, "No tags")])
+  );
+
   $("#btnSettings").classList.toggle("active", state.view === "settings");
   const copies = state.prompts.reduce((sum, p) => sum + (p.usageCount || 0), 0);
   $("#sideStats").textContent = `${state.prompts.length} ${state.prompts.length === 1 ? "prompt" : "prompts"} · ${copies} ${copies === 1 ? "copy" : "copies"}`;
@@ -125,221 +164,97 @@ function renderSidebar() {
 
 function renderList() {
   const items = filteredPrompts();
+  const folderMap = new Map(state.folders.map((f) => [f.id, f.name]));
   if (items.length === 0) {
+    const filtered = !!(state.query || state.folderId || state.tag);
     return el("div", { class: "empty" },
-      el("p", null, state.query || state.folderId || state.tag ? "No matching prompts." : "No prompts yet."),
-      !state.query && btn("Create First Prompt", "btn primary", () => { state.editingId = ""; state.view = "editor"; render(); })
+      el("div", { class: "empty-ic" }, icon(filtered ? "search" : "prompt", 20)),
+      el("p", { class: "empty-title" }, filtered ? "No matching prompts" : "Your prompt library is empty"),
+      el("p", { class: "empty-sub" }, filtered ? "Try a different keyword or clear the active filter." : "Create a reusable prompt template with {variables}."),
+      !filtered && btn("Create First Prompt", "btn primary", () => { state.editingId = ""; state.view = "editor"; render(); }, null, "plus")
     );
   }
-  return el("div", { class: "prompt-list" }, ...items.map((p) =>
-    el("div", { class: "card", onclick: () => { state.selectedId = p.id; state.varValues = {}; state.view = "detail"; render(); } },
+  return el("div", { class: "prompt-list" }, ...items.map((p) => {
+    const copied = state.copiedKey === p.id;
+    const folderName = p.folderId ? folderMap.get(p.folderId) : "";
+    return el("div", { class: "card", onclick: () => { state.selectedId = p.id; state.varValues = Object.create(null); state.view = "detail"; render(); } },
       el("div", { class: "card-main" },
-        el("div", { class: "card-title" }, p.title),
+        el("div", { class: "card-head" }, el("div", { class: "card-title" }, p.title)),
         el("p", { class: "card-snippet" }, p.description || p.content),
         el("div", { class: "card-meta" },
-          ...(p.tags || []).slice(0, 4).map((t) => el("span", { class: "pill" }, `#${t}`)),
-          p.variables?.length > 0 && el("span", { class: "pill var" }, `${p.variables.length} vars`),
-          el("span", null, `${p.usageCount || 0} uses`),
+          folderName && el("span", { class: "pill" }, icon("folder", 12), folderName),
+          ...(p.tags || []).slice(0, 3).map((t) => el("span", { class: "pill" }, `#${t}`)),
+          p.variables?.length > 0 && el("span", { class: "pill var" }, icon("braces", 12), `${p.variables.length}`),
+          el("span", null, `${p.usageCount || 0} ${p.usageCount === 1 ? "use" : "uses"}`),
+          el("span", { class: "meta-dot" }, "·"),
           el("span", null, new Date(p.updatedAt).toLocaleDateString())
         )
       ),
       el("div", { class: "card-actions" },
-        btn("Copy", "btn sm", (e) => { e.stopPropagation(); copyPrompt(p.id); }),
-        btn("Edit", "btn sm ghost", (e) => { e.stopPropagation(); state.editingId = p.id; state.view = "editor"; render(); }),
-        btn("Delete", "btn sm ghost", (e) => {
+        btn(copied ? "Copied" : "Copy", `btn sm${copied ? " copied" : ""}`, (e) => { e.stopPropagation(); copyPrompt(p.id, null, p.id); }, { "data-copy-key": p.id, "data-copy-label": "Copy" }, copied ? "check" : "copy"),
+        btn(null, "icon-btn", (e) => { e.stopPropagation(); state.editingId = p.id; state.view = "editor"; render(); }, { title: "Edit" }, "edit"),
+        btn(null, "icon-btn danger-txt", (e) => {
           e.stopPropagation();
-          confirmDelete("Delete Prompt", `Delete "${p.title}"?`, () => api("DELETE", `/api/prompts/${p.id}`));
-        })
+          confirmDelete("Delete Prompt", `Delete "${p.title}"?`, () => api("DELETE", `/api/prompts/${encodeURIComponent(p.id)}`));
+        }, { title: "Delete" }, "trash")
       )
-    )
-  ));
+    );
+  }));
 }
 
 function renderDetail() {
   const p = state.prompts.find((x) => x.id === state.selectedId);
   if (!p) { state.view = "list"; return renderList(); }
   const vars = p.variables || [];
+  const folder = state.folders.find((f) => f.id === p.folderId);
   const rawBox = el("pre", { class: "code-box" });
   rawBox.append(highlightedNodes(p.content));
   const processedBox = el("pre", { class: "code-box" }, substituteVars(p.content, state.varValues));
+  const rawCopied = state.copiedKey === `${p.id}:raw`;
+  const fillCopied = state.copiedKey === `${p.id}:fill`;
+
+  const meta = el("div", { class: "detail-meta" },
+    folder && el("span", { class: "pill" }, icon("folder", 12), folder.name),
+    ...(p.tags || []).map((t) => el("span", { class: "pill" }, `#${t}`)),
+    vars.length > 0 && el("span", { class: "pill var" }, icon("braces", 12), `${vars.length} ${vars.length === 1 ? "variable" : "variables"}`),
+    el("span", { class: "muted tabular" }, `${p.usageCount || 0} ${p.usageCount === 1 ? "use" : "uses"} · Updated ${new Date(p.updatedAt).toLocaleDateString()}`)
+  );
+
+  const rawCls = rawCopied ? "btn sm copied" : vars.length > 0 ? "btn sm" : "btn sm primary";
   const left = el("div", { class: "panel", style: "margin:0" },
-    el("div", { class: "row" }, el("strong", null, "Template"),
-      el("div", { class: "card-actions" },
-        btn("Copy Raw", "btn sm primary", () => copyPrompt(p.id)),
-        btn("Edit", "btn sm", () => { state.editingId = p.id; state.view = "editor"; render(); }),
-        btn("Delete", "btn sm ghost", () => confirmDelete("Delete Prompt", `Delete "${p.title}"?`, async () => {
-          await api("DELETE", `/api/prompts/${p.id}`);
+    el("div", { class: "panel-head" },
+      el("span", { class: "panel-title" }, icon("prompt", 14), "Template"),
+      el("div", { class: "card-actions", style: "opacity:1" },
+        btn(rawCopied ? "Copied" : "Copy Raw", rawCls, () => copyPrompt(p.id, null, `${p.id}:raw`), { "data-copy-key": `${p.id}:raw`, "data-copy-label": "Copy Raw", "data-copy-primary": vars.length === 0 ? "1" : "0" }, rawCopied ? "check" : "copy"),
+        btn("Edit", "btn sm", () => { state.editingId = p.id; state.view = "editor"; render(); }, null, "edit"),
+        btn(null, "icon-btn danger-txt", () => confirmDelete("Delete Prompt", `Delete "${p.title}"?`, async () => {
+          await api("DELETE", `/api/prompts/${encodeURIComponent(p.id)}`);
           state.view = "list";
-        }))
+        }), { title: "Delete" }, "trash")
       )
     ),
-    p.description && el("p", { class: "muted" }, p.description),
+    p.description && el("p", { class: "muted", style: "margin:0 0 12px" }, p.description),
     rawBox
   );
-  if (vars.length === 0) return el("div", { class: "detail-grid" }, left);
+
+  if (vars.length === 0) return el("div", { class: "detail-wrap" }, meta, el("div", { class: "detail-grid" }, left));
+
   const right = el("div", { class: "panel", style: "margin:0" },
-    el("div", { class: "row" }, el("strong", null, "Variables"), btn("Copy Filled", "btn sm primary", () => copyPrompt(p.id, state.varValues))),
+    el("div", { class: "panel-head" },
+      el("span", { class: "panel-title" }, icon("braces", 14), "Fill Variables"),
+      btn(fillCopied ? "Copied" : "Copy Filled", `btn sm${fillCopied ? " copied" : " primary"}`, () => copyPrompt(p.id, state.varValues, `${p.id}:fill`), { "data-copy-key": `${p.id}:fill`, "data-copy-label": "Copy Filled", "data-copy-primary": "1" }, fillCopied ? "check" : "copy")
+    ),
     ...vars.map((v) => el("div", { class: "field" }, el("label", null, `{${v}}`),
       el("input", {
-        type: "text", value: state.varValues[v] || "", placeholder: `Value for ${v}`,
+        type: "text",
+        value: Object.hasOwn(state.varValues, v) ? state.varValues[v] : "",
+        placeholder: `Value for ${v}`,
         oninput: (e) => { state.varValues[v] = e.target.value; processedBox.textContent = substituteVars(p.content, state.varValues); },
       })
     )),
-    el("div", { class: "field" }, el("label", null, "Preview"), processedBox)
+    el("div", { class: "field" }, el("label", null, "Live Preview"), processedBox)
   );
-  return el("div", { class: "detail-grid has-vars" }, left, right);
-}
-
-function renderEditor() {
-  const cur = state.prompts.find((x) => x.id === state.editingId);
-  let selectedTags = [...(cur?.tags || [])];
-  const titleIn = el("input", { type: "text", value: cur?.title || "", placeholder: "Descriptive title", required: true });
-  const descIn = el("input", { type: "text", value: cur?.description || "", placeholder: "Optional summary" });
-  const folderSel = el("select", null, el("option", { value: "" }, "No folder"),
-    ...state.folders.map((f) => el("option", { value: f.id, selected: (cur ? cur.folderId : state.folderId) === f.id }, f.name))
-  );
-  const contentIn = el("textarea", { placeholder: "Use {variable} placeholders for dynamic fields." }, cur?.content || "");
-  const varsRow = el("div", { class: "card-meta" });
-  const tagsBox = el("div", { class: "tag-picker" });
-  const newTagIn = el("input", {
-    type: "text", placeholder: "Add tag + Enter",
-    onkeydown: (e) => {
-      if (e.key !== "Enter") return;
-      e.preventDefault();
-      e.stopPropagation();
-      const t = newTagIn.value.trim();
-      if (t && !selectedTags.includes(t)) { selectedTags.push(t); renderTags(); }
-      newTagIn.value = "";
-      newTagIn.focus();
-    },
-  });
-  const renderVars = () => varsRow.replaceChildren(
-    el("span", { class: "muted" }, `${contentIn.value.length} chars`),
-    ...extractVariables(contentIn.value).map((v) => el("span", { class: "pill var" }, `{${v}}`))
-  );
-  const renderTags = () => {
-    const names = [...new Set([...state.tags.map((t) => t.name), ...selectedTags])].sort();
-    tagsBox.replaceChildren(...names.map((name) => {
-      const active = selectedTags.includes(name);
-      return btn(`#${name}`, `btn sm${active ? " primary" : ""}`, () => {
-        selectedTags = active ? selectedTags.filter((x) => x !== name) : [...selectedTags, name];
-        renderTags();
-      });
-    }), newTagIn);
-  };
-  contentIn.addEventListener("input", renderVars);
-  renderVars();
-  renderTags();
-  const save = async (e) => {
-    if (e) e.preventDefault();
-    const payload = { title: titleIn.value.trim(), description: descIn.value.trim(), content: contentIn.value.trim(), folderId: folderSel.value, tags: selectedTags };
-    if (!payload.title || !payload.content) return toast("Title and content are required", true);
-    try {
-      for (const name of selectedTags) {
-        if (!state.tags.some((t) => t.name.toLowerCase() === name.toLowerCase())) await api("POST", "/api/tags", { name });
-      }
-      const saved = cur ? await api("PUT", `/api/prompts/${cur.id}`, payload) : await api("POST", "/api/prompts", payload);
-      state.selectedId = saved.id;
-      state.view = "detail";
-      toast(cur ? "Prompt updated" : "Prompt created");
-      await reload();
-    } catch (err) { toast(err.message, true); }
-  };
-  const form = el("form", { class: "panel", onsubmit: save },
-    el("div", { class: "field" }, el("label", null, "Title"), titleIn),
-    el("div", { class: "field" }, el("label", null, "Description"), descIn),
-    el("div", { class: "field" }, el("label", null, "Folder"), folderSel),
-    el("div", { class: "field" }, el("label", null, "Tags"), tagsBox),
-    el("div", { class: "field" }, el("label", null, "Content"), contentIn, varsRow),
-    el("div", { class: "modal-actions" },
-      btn("Cancel", "btn ghost", () => { state.view = cur ? "detail" : "list"; render(); }),
-      el("button", { type: "submit", class: "btn primary" }, cur ? "Save Changes" : "Create Prompt")
-    )
-  );
-  form.addEventListener("keydown", (e) => { if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") { e.preventDefault(); save(); } });
-  setTimeout(() => titleIn.focus(), 0);
-  return form;
-}
-
-function recordShortcut(e) {
-  e.preventDefault();
-  if (["Control", "Meta", "Alt", "Shift"].includes(e.key)) return "";
-  const parts = [];
-  if (e.metaKey || e.ctrlKey) parts.push("CmdOrCtrl");
-  if (e.altKey) parts.push("Alt");
-  if (e.shiftKey) parts.push("Shift");
-  if (!parts.length) return "";
-  const code = e.code || "";
-  let key = "";
-  if (code.startsWith("Key") && code.length === 4) key = code.slice(3);
-  else if (code.startsWith("Digit") && code.length === 6) key = code.slice(5);
-  else if (code === "Space") key = "Space";
-  else if (code.startsWith("Arrow")) key = code.slice(5);
-  else if (code === "PageUp") key = "Page Up";
-  else if (code === "PageDown") key = "Page Down";
-  else if (/^F([1-9]|1[0-2])$/.test(code)) key = code;
-  else key = e.key === " " ? "Space" : e.key.length === 1 ? e.key.toUpperCase() : e.key;
-  parts.push(key);
-  return parts.join("+");
-}
-
-function renderSettings() {
-  const s = state.settings;
-  const saveSettings = async (patch) => {
-    try {
-      state.settings = await api("PUT", "/api/settings", { ...state.settings, ...patch });
-      applyTheme(state.settings.theme);
-      toast("Settings saved");
-    } catch (err) { toast(err.message, true); }
-    render();
-  };
-  const shortcutIn = el("input", {
-    type: "text", value: s.shortcut, readOnly: true, disabled: !s.shortcutEnabled || !state.desktop,
-    style: "width:210px;padding:6px 10px;border:1px solid var(--border);border-radius:6px;background:var(--bg);cursor:pointer",
-    onkeydown: (e) => { const combo = recordShortcut(e); if (combo) saveSettings({ shortcut: combo }); },
-  });
-  const updateStatus = el("div", { class: "muted" });
-  if (state.updateInfo) {
-    const u = state.updateInfo;
-    updateStatus.replaceChildren(u.hasUpdate
-      ? el("span", null, `New version v${u.latest} available · `, el("code", null, u.homebrew),
-          u.url && " · ",
-          u.url && btn("Open Release", "btn sm ghost", () => (state.desktop ? api("POST", "/api/open-url", { url: u.url }) : window.open(u.url, "_blank", "noopener,noreferrer"))))
-      : `Up to date (v${u.current})`);
-  }
-  return el("div", null,
-    el("div", { class: "panel" },
-      el("div", { class: "row" },
-        el("div", null, el("strong", null, "Theme"), el("div", { class: "muted" }, "Applied immediately across windows")),
-        el("div", { class: "seg" }, ...["system", "light", "dark"].map((m) =>
-          btn(m[0].toUpperCase() + m.slice(1), s.theme === m ? "active" : "", () => saveSettings({ theme: m }))
-        ))
-      ),
-      state.desktop && el("div", { class: "row" },
-        el("div", null, el("strong", null, "Global Quick Picker"), el("div", { class: "muted" }, "Focus box and press modifier + key")),
-        el("div", { class: "top-right" },
-          el("input", { type: "checkbox", checked: s.shortcutEnabled, onchange: (e) => saveSettings({ shortcutEnabled: e.target.checked }) }),
-          shortcutIn
-        )
-      ),
-      state.desktop && el("div", { class: "row" },
-        el("div", null, el("strong", null, "Start at Login"), el("div", { class: "muted" }, "Launch Prompts automatically at sign-in")),
-        el("input", { type: "checkbox", checked: s.startAtLogin, onchange: (e) => saveSettings({ startAtLogin: e.target.checked }) })
-      )
-    ),
-    el("div", { class: "panel" },
-      el("div", { class: "row" },
-        el("div", null, el("strong", null, "Data Directory"), el("div", { class: "muted" }, state.dataDir)),
-        state.desktop && btn("Open Folder", "btn", () => api("POST", "/api/open-data-dir").catch((err) => toast(err.message, true)))
-      ),
-      el("div", { class: "row" },
-        el("div", null, el("strong", null, `Version ${state.version}`), updateStatus),
-        btn("Check for Updates", "btn", async () => {
-          try { state.updateInfo = await api("GET", "/api/update"); render(); } catch (err) { toast(err.message, true); }
-        })
-      )
-    )
-  );
+  return el("div", { class: "detail-wrap" }, meta, el("div", { class: "detail-grid has-vars" }, left, right));
 }
 
 function render() {
@@ -353,8 +268,12 @@ function render() {
       : state.view === "editor" ? (state.editingId ? "Edit Prompt" : "New Prompt")
         : state.view === "detail" ? (state.prompts.find((p) => p.id === state.selectedId)?.title || "Prompt")
           : folder ? folder.name : state.tag === "__uncategorized__" ? "Uncategorized" : state.tag ? `#${state.tag}` : "All Prompts";
+  const actions = { render, reload };
   $("#main").replaceChildren(
-    state.view === "detail" ? renderDetail() : state.view === "editor" ? renderEditor() : state.view === "settings" ? renderSettings() : renderList()
+    state.view === "detail" ? renderDetail()
+      : state.view === "editor" ? renderEditor(state, actions)
+        : state.view === "settings" ? renderSettings(state, actions)
+          : renderList()
   );
 }
 

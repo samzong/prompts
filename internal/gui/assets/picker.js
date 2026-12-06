@@ -3,6 +3,8 @@ const list = $("#list");
 const count = $("#count");
 let items = [], active = 0, seq = 0;
 
+$("#pickerSearchIcon").replaceChildren(icon("search", 16));
+
 function highlight(text, q) {
   const frag = document.createDocumentFragment();
   if (!q) { frag.append(document.createTextNode(text)); return frag; }
@@ -10,10 +12,7 @@ function highlight(text, q) {
   let pos = 0, idx;
   while ((idx = lower.indexOf(needle, pos)) !== -1) {
     if (idx > pos) frag.append(document.createTextNode(text.slice(pos, idx)));
-    const mark = document.createElement("mark");
-    mark.className = "hl";
-    mark.textContent = text.slice(idx, idx + needle.length);
-    frag.append(mark);
+    frag.append(el("mark", { class: "hl" }, text.slice(idx, idx + needle.length)));
     pos = idx + needle.length;
   }
   if (pos < text.length) frag.append(document.createTextNode(text.slice(pos)));
@@ -27,37 +26,35 @@ function updateActive() {
 
 function render() {
   const q = input.value.trim();
-  count.textContent = items.length ? `${items.length} ${items.length === 1 ? "result" : "results"}` : "";
+  count.textContent = items.length ? `${items.length} ${items.length === 1 ? "result" : "results"}` : "0 results";
   if (!items.length) {
-    const empty = document.createElement("div");
-    empty.className = "empty";
-    empty.textContent = q ? "No matching prompts" : "No prompts yet";
-    list.replaceChildren(empty);
+    list.replaceChildren(
+      el("div", { class: "empty", style: "padding:44px 16px" },
+        el("div", { class: "empty-ic" }, icon(q ? "search" : "prompt", 18)),
+        el("p", { class: "empty-title" }, q ? "No matching prompts" : "No prompts yet"),
+        el("p", { class: "empty-sub" }, q ? `Nothing matched "${q}".` : "Add prompts from the main window or CLI.")
+      )
+    );
     return;
   }
-  list.replaceChildren(...items.map((item, i) => {
-    const row = document.createElement("div");
-    row.className = `picker-item${i === active ? " active" : ""}`;
-    const left = document.createElement("div");
-    left.style.minWidth = "0";
-    const title = document.createElement("div");
-    title.className = "picker-item-title";
-    title.append(highlight(item.title, q));
-    const sub = document.createElement("div");
-    sub.className = "picker-item-sub";
-    sub.append(highlight(item.content.slice(0, 90), q));
-    left.append(title, sub);
-    row.append(left);
-    if (item.variables?.length > 0) {
-      const badge = document.createElement("span");
-      badge.className = "pill var";
-      badge.textContent = `${item.variables.length} vars`;
-      row.append(badge);
-    }
-    row.onmouseenter = () => { active = i; updateActive(); };
-    row.onclick = () => copyAndClose(item);
-    return row;
-  }));
+  list.replaceChildren(...items.map((item, i) =>
+    el("div", {
+      class: `picker-item${i === active ? " active" : ""}`,
+      onmouseenter: () => { active = i; updateActive(); },
+      onclick: () => copyAndClose(item),
+    },
+      el("span", { class: "picker-item-ic" }, icon("prompt", 14)),
+      el("div", { class: "picker-item-body" },
+        el("div", { class: "picker-item-title" }, highlight(item.title, q)),
+        el("div", { class: "picker-item-sub" }, highlight(item.content.replace(/\s+/g, " ").slice(0, 100), q))
+      ),
+      el("div", { class: "picker-item-end" },
+        item.tags?.[0] && el("span", { class: "pill" }, `#${item.tags[0]}`),
+        item.variables?.length > 0 && el("span", { class: "pill var" }, icon("braces", 11), `${item.variables.length}`),
+        el("span", { class: "picker-enter" }, icon("enter", 14))
+      )
+    )
+  ));
 }
 
 async function queryNow() {

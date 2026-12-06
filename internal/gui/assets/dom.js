@@ -1,4 +1,5 @@
 const $ = (s) => document.querySelector(s);
+const IS_MAC = /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent);
 
 function applyTheme(theme) {
   localStorage.setItem("prompts.theme", theme || "system");
@@ -37,12 +38,28 @@ function el(tag, attrs, ...children) {
   return node;
 }
 
-const btn = (label, cls, onclick, extra) => el("button", { type: "button", class: cls, onclick, ...extra }, label);
+const btn = (label, cls, onclick, extra, ic) =>
+  el("button", { type: "button", class: cls, onclick, ...extra }, ic && icon(ic, 14), label);
+
+function switchToggle(checked, onchange) {
+  return el("label", { class: "switch" },
+    el("input", { type: "checkbox", checked, onchange: (e) => onchange(e.target.checked) }),
+    el("span", { class: "switch-track" })
+  );
+}
+
+function shortcutCaps(combo) {
+  if (!combo) return [el("span", { class: "muted" }, "Click to record")];
+  const map = IS_MAC
+    ? { CmdOrCtrl: "⌘", Cmd: "⌘", Ctrl: "⌃", Alt: "⌥", Shift: "⇧", Space: "Space" }
+    : { CmdOrCtrl: "Ctrl", Cmd: "Win", Ctrl: "Ctrl", Alt: "Alt", Shift: "Shift", Space: "Space" };
+  return combo.split("+").filter(Boolean).map((p) => el("kbd", null, Object.hasOwn(map, p) ? map[p] : p));
+}
 
 function toast(msg, err) {
-  const t = el("div", { class: err ? "toast err" : "toast" }, msg);
+  const t = el("div", { class: err ? "toast err" : "toast" }, icon(err ? "close" : "check", 14), msg);
   $("#toasts").append(t);
-  setTimeout(() => t.remove(), 2600);
+  setTimeout(() => t.remove(), 2400);
 }
 
 function extractVariables(content) {

@@ -1,5 +1,5 @@
 const input = $("#q"), list = $("#list"), countEl = $("#count"), fillView = $("#fillView"), fillTitle = $("#fillTitle"), pickerBack = $("#pickerBack"), pickerIcon = $("#pickerIcon"), hintsEl = $("#pickerHints");
-let items = [], active = 0, timer = null, fillPrompt = null, fillVars = Object.create(null);
+let items = [], active = 0, timer = null, seq = 0, fillPrompt = null, fillVars = Object.create(null);
 let runtime = { desktop: false, autoPaste: false, axTrusted: false };
 
 pickerIcon.replaceChildren(icon("search", 16));
@@ -66,6 +66,7 @@ function enterFill(p) {
         preview.textContent = substituteVars(p.content, fillVars);
       },
       onkeydown: (e) => {
+        if (e.isComposing || e.keyCode === 229) return;
         if (e.key === "Enter") {
           e.preventDefault();
           e.stopPropagation();
@@ -104,6 +105,11 @@ function exitFill() {
 
 pickerBack.onclick = exitFill;
 
+function updateActive(scroll = false) {
+  Array.from(list.children).forEach((node, idx) => node.classList.toggle("active", idx === active));
+  if (scroll) list.children[active]?.scrollIntoView({ block: "nearest" });
+}
+
 function render() {
   const q = input.value.trim();
   countEl.textContent = items.length ? `${items.length} ${items.length === 1 ? "result" : "results"}` : "";
@@ -122,7 +128,7 @@ function render() {
     sub.append(highlight((p.description || p.content).replace(/\s+/g, " ").slice(0, 110), q));
     const row = el("div", {
       class: `picker-item${idx === active ? " active" : ""}`,
-      onmouseenter: () => { if (active !== idx) { active = idx; render(); } },
+      onmouseenter: () => { if (active !== idx) { active = idx; updateActive(false); } },
       onclick: (e) => activateItem(p, !(e.metaKey || e.ctrlKey)),
     },
       el("span", { class: "picker-item-ic" }, icon("prompt", 14)),
@@ -163,12 +169,15 @@ async function submitPrompt(p, variables, wantPaste) {
 }
 
 async function queryNow() {
+  const id = ++seq;
   try {
     const q = input.value.trim();
-    items = await api("GET", `/api/search?q=${encodeURIComponent(q)}&limit=10`);
+    const res = await api("GET", `/api/search?q=${encodeURIComponent(q)}&limit=10`);
+    if (id !== seq) return;
+    items = res;
     active = 0;
     render();
-  } catch (e) { toast(e.message, true); }
+  } catch (e) { if (id === seq) toast(e.message, true); }
 }
 
 async function syncState() {
@@ -184,12 +193,17 @@ async function syncState() {
 
 input.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(queryNow, 40); });
 document.addEventListener("keydown", (e) => {
+  if (e.isComposing || e.keyCode === 229) return;
   if (fillPrompt) {
     if (e.key === "Escape") { e.preventDefault(); exitFill(); }
+    else if (e.key === "Enter" && document.activeElement !== pickerBack) {
+      e.preventDefault();
+      submitPrompt(fillPrompt, fillVars, !(e.metaKey || e.ctrlKey));
+    }
     return;
   }
-  if (e.key === "ArrowDown") { e.preventDefault(); if (items.length) { active = (active + 1) % items.length; render(); } }
-  else if (e.key === "ArrowUp") { e.preventDefault(); if (items.length) { active = (active - 1 + items.length) % items.length; render(); } }
+  if (e.key === "ArrowDown") { e.preventDefault(); if (items.length) { active = (active + 1) % items.length; updateActive(true); } }
+  else if (e.key === "ArrowUp") { e.preventDefault(); if (items.length) { active = (active - 1 + items.length) % items.length; updateActive(true); } }
   else if (e.key === "Enter") { e.preventDefault(); activateItem(items[active], !(e.metaKey || e.ctrlKey)); }
   else if (e.key === "Escape") { e.preventDefault(); api("POST", "/api/picker/hide").catch(() => {}); }
 });

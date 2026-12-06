@@ -7,18 +7,24 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
 	"unicode"
 )
 
-const maxMarkdownBytes = 256 << 10
+const (
+	maxMarkdownBytes = 256 << 10
+	maxScanDepth     = 8
+	maxScanFiles     = 5000
+)
 
 type parsedDoc struct {
 	title       string
 	description string
 	tags        []string
+	extraFM     []string
 	body        string
 	hasFM       bool
 }
@@ -87,22 +93,44 @@ func parseFrontmatter(raw string) parsedDoc {
 	header := rest[:end]
 	body := strings.TrimLeft(rest[end+sepLen:], "\n")
 	doc := parsedDoc{body: body, hasFM: true}
-	inTags := false
+	mode := ""
+	var blockLines []string
+	flushBlock := func() {
+		if mode == "desc-block" && len(blockLines) > 0 {
+			doc.description = strings.Join(blockLines, "\n")
+			blockLines = nil
+		}
+		mode = ""
+	}
 	for _, line := range strings.Split(header, "\n") {
+		if mode == "desc-block" {
+			if strings.HasPrefix(line, " ") || strings.HasPrefix(line, "\t") {
+				blockLines = append(blockLines, strings.TrimSpace(line))
+				continue
+			}
+			flushBlock()
+		}
+		if mode == "extra-block" {
+			if strings.HasPrefix(line, " ") || strings.HasPrefix(line, "\t") || strings.TrimSpace(line) == "" {
+				doc.extraFM = append(doc.extraFM, line)
+				continue
+			}
+			mode = ""
+		}
 		trimmed := strings.TrimSpace(line)
 		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
 			continue
 		}
-		if inTags && strings.HasPrefix(trimmed, "- ") {
-			val := unquoteYAML(strings.TrimSpace(trimmed[2:]))
-			if val != "" {
+		if mode == "tags" && strings.HasPrefix(trimmed, "- ") {
+			if val := unquoteYAML(strings.TrimSpace(trimmed[2:])); val != "" {
 				doc.tags = append(doc.tags, val)
 			}
 			continue
 		}
-		inTags = false
+		mode = ""
 		k, v, ok := strings.Cut(trimmed, ":")
 		if !ok {
+			doc.extraFM = append(doc.extraFM, line)
 			continue
 		}
 		key := strings.ToLower(strings.TrimSpace(k))
@@ -111,12 +139,17 @@ func parseFrontmatter(raw string) parsedDoc {
 		case "title":
 			doc.title = unquoteYAML(val)
 		case "description":
-			doc.description = unquoteYAML(val)
+			if val == "|" || val == ">" || val == "|-" || val == ">-" {
+				mode = "desc-block"
+				blockLines = nil
+			} else {
+				doc.description = unquoteYAML(val)
+			}
 		case "tags":
 			if val == "" {
-				inTags = true
+				mode = "tags"
 			} else if strings.HasPrefix(val, "[") && strings.HasSuffix(val, "]") {
-				for _, item := range strings.Split(val[1:len(val)-1], ",") {
+				for _, item := range splitYAMLInlineList(val[1 : len(val)-1]) {
 					if t := unquoteYAML(strings.TrimSpace(item)); t != "" {
 						doc.tags = append(doc.tags, t)
 					}
@@ -124,21 +157,70 @@ func parseFrontmatter(raw string) parsedDoc {
 			} else if t := unquoteYAML(val); t != "" {
 				doc.tags = append(doc.tags, t)
 			}
+		default:
+			doc.extraFM = append(doc.extraFM, line)
+			if val == "" || val == "|" || val == ">" || val == "|-" || val == ">-" {
+				mode = "extra-block"
+			}
 		}
 	}
+	flushBlock()
 	return doc
 }
 
-func formatMarkdownFile(slug, title, description string, tags []string, content string) []byte {
+func splitYAMLInlineList(s string) []string {
+	var out []string
+	var cur strings.Builder
+	var quote byte
+	escaped := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if escaped {
+			cur.WriteByte(c)
+			escaped = false
+			continue
+		}
+		if quote == '"' && c == '\\' {
+			cur.WriteByte(c)
+			escaped = true
+			continue
+		}
+		if quote != 0 {
+			if c == quote {
+				quote = 0
+			}
+			cur.WriteByte(c)
+			continue
+		}
+		if c == '"' || c == '\'' {
+			quote = c
+			cur.WriteByte(c)
+			continue
+		}
+		if c == ',' {
+			out = append(out, cur.String())
+			cur.Reset()
+			continue
+		}
+		cur.WriteByte(c)
+	}
+	if cur.Len() > 0 {
+		out = append(out, cur.String())
+	}
+	return out
+}
+
+func formatMarkdownFile(slug, title, description string, tags []string, content string, extraFM []string) []byte {
 	title = strings.TrimSpace(title)
 	description = strings.TrimSpace(description)
 	tags = cleanTags(tags)
 	body := strings.TrimSpace(strings.ReplaceAll(content, "\r\n", "\n"))
-	needFM := (title != "" && title != slug) || description != "" || len(tags) > 0
+	bodyHasLeadingRule := body == "---" || strings.HasPrefix(body, "---\n")
+	needFM := (title != "" && title != slug) || description != "" || len(tags) > 0 || len(extraFM) > 0 || bodyHasLeadingRule
 	var b strings.Builder
 	if needFM {
 		b.WriteString("---\n")
-		if title != "" && title != slug {
+		if title != "" && (title != slug || (description == "" && len(tags) == 0 && len(extraFM) == 0)) {
 			b.WriteString("title: ")
 			b.WriteString(quoteYAML(title))
 			b.WriteByte('\n')
@@ -158,6 +240,10 @@ func formatMarkdownFile(slug, title, description string, tags []string, content 
 			}
 			b.WriteString("]\n")
 		}
+		for _, line := range extraFM {
+			b.WriteString(line)
+			b.WriteByte('\n')
+		}
 		b.WriteString("---\n\n")
 	}
 	b.WriteString(body)
@@ -166,25 +252,46 @@ func formatMarkdownFile(slug, title, description string, tags []string, content 
 }
 
 func unquoteYAML(s string) string {
-	if len(s) >= 2 && ((s[0] == '"' && s[len(s)-1] == '"') || (s[0] == '\'' && s[len(s)-1] == '\'')) {
+	if len(s) >= 2 && s[0] == '"' && s[len(s)-1] == '"' {
 		inner := s[1 : len(s)-1]
-		if s[0] == '"' {
-			inner = strings.ReplaceAll(inner, `\"`, `"`)
-			inner = strings.ReplaceAll(inner, `\\`, `\`)
+		var b strings.Builder
+		b.Grow(len(inner))
+		for i := 0; i < len(inner); i++ {
+			if inner[i] == '\\' && i+1 < len(inner) {
+				i++
+				switch inner[i] {
+				case 'n':
+					b.WriteByte('\n')
+				case 'r':
+					b.WriteByte('\r')
+				case 't':
+					b.WriteByte('\t')
+				case '"':
+					b.WriteByte('"')
+				case '\\':
+					b.WriteByte('\\')
+				default:
+					b.WriteByte(inner[i])
+				}
+				continue
+			}
+			b.WriteByte(inner[i])
 		}
-		return inner
+		return b.String()
+	}
+	if len(s) >= 2 && s[0] == '\'' && s[len(s)-1] == '\'' {
+		return strings.ReplaceAll(s[1:len(s)-1], "''", "'")
 	}
 	return s
 }
 
 func quoteYAML(s string) string {
-	needsQuote := strings.ContainsAny(s, ":#[]{}\",'&*!|>%@`") || strings.TrimSpace(s) != s
+	needsQuote := strings.ContainsAny(s, ":#[]{}\",'&*!|>%@`\n\r\t") || strings.TrimSpace(s) != s
 	if !needsQuote {
 		return s
 	}
-	esc := strings.ReplaceAll(s, `\`, `\\`)
-	esc = strings.ReplaceAll(esc, `"`, `\"`)
-	return `"` + esc + `"`
+	r := strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`, "\r", `\r`, "\t", `\t`)
+	return `"` + r.Replace(s) + `"`
 }
 
 func promptID(absPath string) string {
@@ -230,11 +337,45 @@ func expandSourcePath(raw string) (string, error) {
 			p = filepath.Join(home, p[2:])
 		}
 	}
-	abs, err := filepath.Abs(filepath.Clean(p))
-	if err != nil {
-		return "", err
+	return filepath.Abs(filepath.Clean(p))
+}
+
+func isBundlePath(p string) bool {
+	switch strings.ToLower(filepath.Ext(p)) {
+	case ".app", ".bundle", ".pkg", ".framework", ".plugin", ".prefpane", ".kext":
+		return true
+	default:
+		return false
 	}
-	return abs, nil
+}
+
+func isBlockedSourceDir(abs string) bool {
+	clean := filepath.Clean(abs)
+	if isBundlePath(clean) {
+		return true
+	}
+	if filepath.Dir(clean) == clean {
+		return true
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		h := filepath.Clean(home)
+		if clean == h {
+			return true
+		}
+		for _, sens := range []string{".ssh", ".gnupg", ".aws", ".kube"} {
+			if clean == filepath.Join(h, sens) || withinDir(filepath.Join(h, sens), clean) {
+				return true
+			}
+		}
+	}
+	if runtime.GOOS == "darwin" || runtime.GOOS == "linux" {
+		for _, sys := range []string{"/etc", "/System", "/Library", "/usr", "/var", "/bin", "/sbin", "/dev", "/proc", "/sys"} {
+			if clean == sys {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func withinDir(root, target string) bool {
@@ -245,77 +386,78 @@ func withinDir(root, target string) bool {
 	return true
 }
 
-func scanSource(root string, usage map[string]int) ([]Prompt, bool) {
+func walkSourceMarkdown(root string, fn func(absPath string, fi fs.FileInfo)) bool {
 	info, err := os.Stat(root)
 	if err != nil || !info.IsDir() {
-		return nil, false
+		return false
 	}
-	var out []Prompt
-	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+	walkRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return false
+	}
+	count := 0
+	_ = filepath.WalkDir(walkRoot, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return nil
 		}
 		name := d.Name()
-		if path != root && strings.HasPrefix(name, ".") {
+		if path != walkRoot && strings.HasPrefix(name, ".") {
 			if d.IsDir() {
 				return filepath.SkipDir
 			}
 			return nil
 		}
 		if d.IsDir() {
-			if path != root && name == "node_modules" {
+			if path != walkRoot && name == "node_modules" {
 				return filepath.SkipDir
+			}
+			if rel, rerr := filepath.Rel(walkRoot, path); rerr == nil && rel != "." {
+				if strings.Count(filepath.ToSlash(rel), "/")+1 > maxScanDepth {
+					return filepath.SkipDir
+				}
 			}
 			return nil
 		}
 		if !strings.EqualFold(filepath.Ext(name), ".md") {
 			return nil
 		}
+		if count >= maxScanFiles {
+			return filepath.SkipAll
+		}
 		fi, err := d.Info()
 		if err != nil || !fi.Mode().IsRegular() {
 			return nil
 		}
-		if p, ok := parseMarkdownFile(path, root, fi, usage[promptID(path)]); ok {
-			out = append(out, p)
+		rel, rerr := filepath.Rel(walkRoot, path)
+		if rerr != nil || strings.HasPrefix(rel, "..") {
+			return nil
 		}
+		count++
+		fn(filepath.Join(root, rel), fi)
 		return nil
 	})
-	return out, true
+	return true
+}
+
+func scanSource(root string, usage map[string]int) ([]Prompt, bool) {
+	var out []Prompt
+	ok := walkSourceMarkdown(root, func(absPath string, fi fs.FileInfo) {
+		if p, parsed := parseMarkdownFile(absPath, root, fi, usage[promptID(absPath)]); parsed {
+			out = append(out, p)
+		}
+	})
+	return out, ok
 }
 
 func sourceFingerprint(sources []string) string {
 	var entries []string
 	for _, root := range sources {
-		info, err := os.Stat(root)
-		if err != nil || !info.IsDir() {
-			entries = append(entries, root+":missing")
-			continue
-		}
-		_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-			if err != nil {
-				return nil
-			}
-			name := d.Name()
-			if path != root && strings.HasPrefix(name, ".") {
-				if d.IsDir() {
-					return filepath.SkipDir
-				}
-				return nil
-			}
-			if d.IsDir() {
-				if path != root && name == "node_modules" {
-					return filepath.SkipDir
-				}
-				return nil
-			}
-			if !strings.EqualFold(filepath.Ext(name), ".md") {
-				return nil
-			}
-			if fi, err := d.Info(); err == nil && fi.Mode().IsRegular() {
-				entries = append(entries, path+"|"+fi.ModTime().UTC().Format(time.RFC3339Nano)+"|"+hexSize(fi.Size()))
-			}
-			return nil
+		ok := walkSourceMarkdown(root, func(absPath string, fi fs.FileInfo) {
+			entries = append(entries, absPath+"|"+fi.ModTime().UTC().Format(time.RFC3339Nano)+"|"+hexSize(fi.Size()))
 		})
+		if !ok {
+			entries = append(entries, root+":missing")
+		}
 	}
 	slices.Sort(entries)
 	sum := sha256.Sum256([]byte(strings.Join(entries, "\n")))
@@ -345,8 +487,7 @@ func sourceDisplayNames(paths []string) map[string]string {
 	for _, p := range paths {
 		base := filepath.Base(p)
 		if counts[base] > 1 {
-			parent := filepath.Base(filepath.Dir(p))
-			out[p] = parent + "/" + base
+			out[p] = filepath.Base(filepath.Dir(p)) + "/" + base
 		} else {
 			out[p] = base
 		}
@@ -357,8 +498,15 @@ func sourceDisplayNames(paths []string) map[string]string {
 func uniqueMarkdownPath(root, folder, baseSlug string) (string, string, error) {
 	dir := root
 	if folder != "" {
-		clean := filepath.Clean(filepath.FromSlash(folder))
-		dir = filepath.Join(root, clean)
+		if filepath.IsAbs(folder) {
+			return "", "", errors.New("invalid folder path")
+		}
+		for _, seg := range strings.Split(filepath.ToSlash(folder), "/") {
+			if seg == "" || strings.HasPrefix(seg, ".") || seg == "node_modules" {
+				return "", "", errors.New("invalid folder path")
+			}
+		}
+		dir = filepath.Join(root, filepath.FromSlash(folder))
 		if !withinDir(root, dir) {
 			return "", "", errors.New("invalid folder path")
 		}
@@ -368,13 +516,13 @@ func uniqueMarkdownPath(root, folder, baseSlug string) (string, string, error) {
 	if !withinDir(root, candidate) {
 		return "", "", errors.New("invalid file path")
 	}
-	if _, err := os.Stat(candidate); errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Lstat(candidate); errors.Is(err, os.ErrNotExist) {
 		return candidate, slug, nil
 	}
 	for n := 2; n < 1000; n++ {
 		nextSlug := slug + "-" + hexSize(int64(n))
 		candidate = filepath.Join(dir, nextSlug+".md")
-		if _, err := os.Stat(candidate); errors.Is(err, os.ErrNotExist) {
+		if _, err := os.Lstat(candidate); errors.Is(err, os.ErrNotExist) {
 			return candidate, nextSlug, nil
 		}
 	}
@@ -429,7 +577,10 @@ func HasDynamicVar(content, target string) bool {
 			break
 		}
 		raw := content[i+1 : i+1+end]
-		if !strings.ContainsAny(raw, "{\r\n") && strings.ToLower(strings.TrimSpace(raw)) == want {
+		if strings.ContainsAny(raw, "{\r\n") {
+			continue
+		}
+		if strings.ToLower(strings.TrimSpace(raw)) == want {
 			return true
 		}
 		i += end + 1
@@ -545,32 +696,48 @@ func buildIndex(p Prompt) indexedPrompt {
 }
 
 func safeTarget(root, target string) bool {
-	if !withinDir(root, target) {
-		return false
-	}
-	if !strings.EqualFold(filepath.Ext(target), ".md") {
+	if !withinDir(root, target) || !strings.EqualFold(filepath.Ext(target), ".md") {
 		return false
 	}
 	realRoot, err := filepath.EvalSymlinks(root)
 	if err != nil {
 		return false
 	}
-	cur := filepath.Dir(target)
-	for {
-		if realCur, err := filepath.EvalSymlinks(cur); err == nil {
+	rel, err := filepath.Rel(filepath.Clean(root), filepath.Clean(target))
+	if err != nil || strings.HasPrefix(rel, "..") {
+		return false
+	}
+	cur := filepath.Clean(root)
+	parts := strings.Split(filepath.ToSlash(rel), "/")
+	for i, seg := range parts {
+		if seg == "" || strings.HasPrefix(seg, ".") || seg == "node_modules" {
+			return false
+		}
+		cur = filepath.Join(cur, seg)
+		if fi, err := os.Lstat(cur); err == nil {
+			if fi.Mode()&os.ModeSymlink != 0 {
+				return false
+			}
+			if i == len(parts)-1 && fi.IsDir() {
+				return false
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return false
+		}
+	}
+	parent := filepath.Dir(target)
+	for curDir := parent; ; {
+		if realCur, err := filepath.EvalSymlinks(curDir); err == nil {
 			if realCur != realRoot && !withinDir(realRoot, realCur) {
 				return false
 			}
 			break
 		}
-		next := filepath.Dir(cur)
-		if next == cur {
+		next := filepath.Dir(curDir)
+		if next == curDir {
 			return false
 		}
-		cur = next
-	}
-	if fi, err := os.Lstat(target); err == nil && fi.Mode()&os.ModeSymlink != 0 {
-		return false
+		curDir = next
 	}
 	return true
 }

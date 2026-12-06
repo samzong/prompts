@@ -130,6 +130,47 @@ func TestSearchRankingAndPathContainment(t *testing.T) {
 	if _, err := s.CreatePrompt(Prompt{Title: "escape", Folder: "../../etc", Content: "bad"}); err == nil {
 		t.Fatal("expected traversal error")
 	}
+	if _, err := s.CreatePrompt(Prompt{Title: "hidden", Folder: ".git", Content: "bad"}); err == nil {
+		t.Fatal("expected hidden folder rejection")
+	}
+	if _, err := s.AddSource("/"); err == nil {
+		t.Fatal("expected root source rejection")
+	}
+	if _, err := s.CreatePrompt(Prompt{Title: "huge", Content: strings.Repeat("a", maxMarkdownBytes+1)}); err == nil {
+		t.Fatal("expected size limit error")
+	}
+	if !HasDynamicVar(`{"clip": "{clipboard}"}`, "clipboard") {
+		t.Fatal("HasDynamicVar must find {clipboard} after earlier brace on same line")
+	}
+
+	realDir := t.TempDir()
+	linkDir := filepath.Join(t.TempDir(), "linked-commands")
+	if err := os.Symlink(realDir, linkDir); err != nil {
+		t.Fatal(err)
+	}
+	richDoc := "---\ntitle: Rich\ntags: [\"a, b\", ops]\nmodel: claude\n---\n\n---\nBody line\n"
+	if err := os.WriteFile(filepath.Join(realDir, "rich.md"), []byte(richDoc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	src, err := s.AddSource(linkDir)
+	if err != nil || !src.Valid || src.Count != 1 {
+		t.Fatalf("symlinked source scan failed: %+v, err=%v", src, err)
+	}
+	rich, ok := s.GetPrompt("rich")
+	if !ok || len(rich.Tags) != 2 || rich.Tags[0] != "a, b" {
+		t.Fatalf("unexpected parsed rich prompt: %+v", rich)
+	}
+	if _, err := s.UpdatePrompt(rich.ID, Prompt{Title: "Rich", Tags: rich.Tags, Content: "---\nUpdated body"}); err != nil {
+		t.Fatal(err)
+	}
+	savedRaw, _ := os.ReadFile(filepath.Join(realDir, "rich.md"))
+	if !strings.Contains(string(savedRaw), "model: claude") {
+		t.Fatalf("unknown frontmatter key was dropped: %s", string(savedRaw))
+	}
+	reParsed, ok := s.GetPrompt("rich")
+	if !ok || !strings.HasPrefix(reParsed.Content, "---\nUpdated body") {
+		t.Fatalf("leading horizontal rule was corrupted: %+v", reParsed)
+	}
 
 	res := s.Search("challenge", "", "", 20)
 	if len(res) != 3 || res[0].Slug != "challenge" || res[1].Slug != "challenge-deep" {

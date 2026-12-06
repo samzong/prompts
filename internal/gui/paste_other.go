@@ -4,5 +4,6 @@ package gui
 
 func axTrusted(bool) bool { return false }
 func rememberFrontApp()   {}
-func restoreFrontApp()    {}
+func clearFrontApp()      {}
+func restoreFrontApp() bool { return false }
 func sendCmdV()           {}

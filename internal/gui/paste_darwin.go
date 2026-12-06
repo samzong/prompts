@@ -8,37 +8,68 @@ package gui
 
 #import <Cocoa/Cocoa.h>
 #import <ApplicationServices/ApplicationServices.h>
+#import <stdatomic.h>
 
-static pid_t gPrevAppPID = 0;
+static _Atomic pid_t gPrevAppPID = 0;
 
 static int promptsAXTrusted(int prompt) {
-	if (!prompt) {
-		return AXIsProcessTrusted() ? 1 : 0;
+	@autoreleasepool {
+		if (!prompt) {
+			return AXIsProcessTrusted() ? 1 : 0;
+		}
+		CFStringRef keys[] = { kAXTrustedCheckOptionPrompt };
+		CFTypeRef vals[] = { kCFBooleanTrue };
+		CFDictionaryRef opts = CFDictionaryCreate(
+			kCFAllocatorDefault,
+			(const void **)keys,
+			(const void **)vals,
+			1,
+			&kCFTypeDictionaryKeyCallBacks,
+			&kCFTypeDictionaryValueCallBacks
+		);
+		Boolean trusted = AXIsProcessTrustedWithOptions(opts);
+		if (opts != NULL) {
+			CFRelease(opts);
+		}
+		return trusted ? 1 : 0;
 	}
-	NSDictionary *opts = @{(__bridge id)kAXTrustedCheckOptionPrompt: @YES};
-	return AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)opts) ? 1 : 0;
 }
 
 static void promptsRememberFrontApp(void) {
-	NSRunningApplication *front = [[NSWorkspace sharedWorkspace] frontmostApplication];
-	if (front == nil) {
-		return;
-	}
-	pid_t selfPID = [[NSProcessInfo processInfo] processIdentifier];
-	if (front.processIdentifier != selfPID) {
-		gPrevAppPID = front.processIdentifier;
+	@autoreleasepool {
+		NSRunningApplication *front = [[NSWorkspace sharedWorkspace] frontmostApplication];
+		pid_t selfPID = [[NSProcessInfo processInfo] processIdentifier];
+		if (front == nil || front.processIdentifier == selfPID) {
+			atomic_store(&gPrevAppPID, 0);
+			return;
+		}
+		atomic_store(&gPrevAppPID, front.processIdentifier);
 	}
 }
 
-static void promptsRestoreFrontApp(void) {
-	pid_t target = gPrevAppPID;
-	gPrevAppPID = 0;
-	if (target <= 0) {
-		return;
-	}
-	NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:target];
-	if (app != nil) {
-		[app activateWithOptions:0];
+static void promptsClearFrontApp(void) {
+	atomic_store(&gPrevAppPID, 0);
+}
+
+static int promptsRestoreFrontApp(void) {
+	@autoreleasepool {
+		pid_t target = atomic_exchange(&gPrevAppPID, 0);
+		pid_t selfPID = [[NSProcessInfo processInfo] processIdentifier];
+		if (target <= 0 || target == selfPID) {
+			return 0;
+		}
+		NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:target];
+		if (app == nil || app.terminated) {
+			return 0;
+		}
+		if (@available(macOS 14.0, *)) {
+			[NSApp yieldActivationToApplication:app];
+			return [app activateWithOptions:0] ? 1 : 0;
+		}
+		#pragma clang diagnostic push
+		#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+		return [app activateWithOptions:NSApplicationActivateIgnoringOtherApps] ? 1 : 0;
+		#pragma clang diagnostic pop
 	}
 }
 
@@ -76,8 +107,12 @@ func rememberFrontApp() {
 	C.promptsRememberFrontApp()
 }
 
-func restoreFrontApp() {
-	C.promptsRestoreFrontApp()
+func clearFrontApp() {
+	C.promptsClearFrontApp()
+}
+
+func restoreFrontApp() bool {
+	return C.promptsRestoreFrontApp() != 0
 }
 
 func sendCmdV() {

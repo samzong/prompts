@@ -5,8 +5,11 @@ package gui
 import (
 	_ "embed"
 	"errors"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -29,6 +32,8 @@ type host struct {
 	app      *application.App
 	store    *store.Store
 	mu       sync.Mutex
+	pasteMu  sync.Mutex
+	pasteSeq atomic.Uint64
 	mainWin  *application.WebviewWindow
 	picker   *application.WebviewWindow
 	shortcut string
@@ -177,7 +182,11 @@ func (h *host) ensurePicker() *application.WebviewWindow {
 	w := h.app.Window.NewWithOptions(opts)
 	w.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
 		e.Cancel()
+		clearFrontApp()
 		w.Hide()
+	})
+	w.OnWindowEvent(events.Common.WindowLostFocus, func(*application.WindowEvent) {
+		clearFrontApp()
 	})
 	h.picker = w
 	return w
@@ -190,8 +199,8 @@ func (h *host) togglePicker() {
 	application.InvokeAsync(func() {
 		w := h.ensurePicker()
 		if w.IsVisible() {
-			w.Hide()
 			restoreFrontApp()
+			w.Hide()
 			return
 		}
 		rememberFrontApp()
@@ -233,37 +242,50 @@ func (h *host) Copy(text string) error {
 }
 
 func (h *host) Paste(text string) (bool, bool, error) {
+	h.pasteMu.Lock()
+	defer h.pasteMu.Unlock()
+	seq := h.pasteSeq.Add(1)
 	prevClip, hadPrev := h.app.Clipboard.Text()
 	if !h.app.Clipboard.SetText(text) {
 		return false, false, errors.New("clipboard copy failed")
 	}
 	canPaste := runtime.GOOS == "darwin" && axTrusted(false)
 	needsAX := runtime.GOOS == "darwin" && !canPaste
-	if h.started.Load() {
-		application.InvokeAsync(func() {
-			h.mu.Lock()
-			p := h.picker
-			h.mu.Unlock()
-			if p != nil {
-				p.Hide()
-			}
-			restoreFrontApp()
-			if !canPaste {
+	if !h.started.Load() {
+		return false, needsAX, nil
+	}
+	restoredCh := make(chan bool, 1)
+	application.InvokeAsync(func() {
+		restored := restoreFrontApp()
+		h.mu.Lock()
+		p := h.picker
+		h.mu.Unlock()
+		if p != nil {
+			p.Hide()
+		}
+		restoredCh <- restored
+	})
+	restored := <-restoredCh
+	if !canPaste || !restored {
+		return false, needsAX, nil
+	}
+	go func() {
+		time.Sleep(110 * time.Millisecond)
+		if h.pasteSeq.Load() != seq {
+			return
+		}
+		sendCmdV()
+		if hadPrev && prevClip != text {
+			time.Sleep(350 * time.Millisecond)
+			if h.pasteSeq.Load() != seq {
 				return
 			}
-			go func() {
-				time.Sleep(110 * time.Millisecond)
-				sendCmdV()
-				if hadPrev && prevClip != text {
-					time.Sleep(350 * time.Millisecond)
-					if cur, ok := h.app.Clipboard.Text(); ok && cur == text {
-						h.app.Clipboard.SetText(prevClip)
-					}
-				}
-			}()
-		})
-	}
-	return canPaste, needsAX, nil
+			if cur, ok := h.app.Clipboard.Text(); ok && cur == text {
+				h.app.Clipboard.SetText(prevClip)
+			}
+		}
+	}()
+	return true, false, nil
 }
 
 func (h *host) HidePicker() {
@@ -271,13 +293,13 @@ func (h *host) HidePicker() {
 		return
 	}
 	application.InvokeAsync(func() {
+		restoreFrontApp()
 		h.mu.Lock()
 		p := h.picker
 		h.mu.Unlock()
 		if p != nil {
 			p.Hide()
 		}
-		restoreFrontApp()
 	})
 }
 
@@ -308,9 +330,18 @@ func (h *host) PickSourceDir() (string, error) {
 }
 
 func (h *host) OpenDataDir(dir string) error {
+	fi, err := os.Stat(dir)
+	if err != nil || !fi.IsDir() {
+		return errors.New("path is not a directory")
+	}
 	switch runtime.GOOS {
 	case "darwin":
-		return exec.Command("open", dir).Start()
+		ext := strings.ToLower(filepath.Ext(dir))
+		switch ext {
+		case ".app", ".bundle", ".pkg", ".framework", ".plugin", ".prefpane", ".kext":
+			return errors.New("refusing to open bundle")
+		}
+		return exec.Command("open", "-a", "Finder", "--", dir).Start()
 	case "windows":
 		return exec.Command("explorer", dir).Start()
 	default:

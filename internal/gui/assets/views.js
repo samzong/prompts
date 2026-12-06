@@ -35,7 +35,7 @@ function renderEditor(state, actions) {
   const newTagIn = el("input", {
     type: "text", placeholder: "Add tag + Enter",
     onkeydown: (e) => {
-      if (e.key !== "Enter") return;
+      if (e.isComposing || e.keyCode === 229 || e.key !== "Enter") return;
       e.preventDefault();
       e.stopPropagation();
       const t = newTagIn.value.trim();
@@ -189,15 +189,15 @@ function renderSettings(state, actions) {
           el("div", { class: "row-title" }, src.name, " ", el("span", { class: "muted tabular" }, `(${src.count})`)),
           el("div", { class: "mono-path" }, src.path)
         ),
-        el("div", { class: "row-actions" },
-          state.desktop && btn(null, "icon-btn", () => api("POST", "/api/open-data-dir", { path: src.path }).catch((err) => toast(err.message, true)), { title: "Open in Finder" }, "folderOpen"),
+        state.desktop && el("div", { class: "row-actions" },
+          btn(null, "icon-btn", () => api("POST", "/api/open-data-dir", { path: src.path }).catch((err) => toast(err.message, true)), { title: "Open in Finder" }, "folderOpen"),
           btn("Unmount", "btn sm ghost danger-txt", () => actions.confirmDelete("Unmount Folder", `Remove "${src.name}" from Prompts? Markdown files on disk are not deleted.`, async () => {
             await api("DELETE", "/api/sources", { path: src.path });
             if (state.source === src.path) state.source = "";
           }))
         )
       )),
-      el("div", { class: "row" },
+      state.desktop && el("div", { class: "row" },
         el("div", { class: "row-text" }, el("div", { class: "row-title" }, "Mount Markdown Folder"), el("div", { class: "row-sub" }, "Reads *.md files live without polluting Git history")),
         btn("Add Folder", "btn row-btn", actions.addSourceFolder, null, "plus")
       )

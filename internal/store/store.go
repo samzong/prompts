@@ -79,6 +79,7 @@ type Store struct {
 	timer       *time.Timer
 	onChange    func()
 	stopCh      chan struct{}
+	watchDone   chan struct{}
 	closeOnce   sync.Once
 }
 
@@ -124,6 +125,7 @@ func Open(dir string) (*Store, error) {
 		settings:   DefaultSettings(),
 		usage:      map[string]int{},
 		stopCh:     make(chan struct{}),
+		watchDone:  make(chan struct{}),
 	}
 	if raw, err := os.ReadFile(s.usagePath); err == nil {
 		_ = json.Unmarshal(raw, &s.usage)
@@ -172,83 +174,8 @@ func (s *Store) bootstrapFirstRun(isolated bool) {
 	s.normalizeSettings()
 }
 
-func (s *Store) migrateLegacyJSON() string {
-	type oldPrompt struct {
-		Title       string   `json:"title"`
-		Content     string   `json:"content"`
-		Description string   `json:"description"`
-		Tags        []string `json:"tags"`
-		FolderID    string   `json:"folderId"`
-		UsageCount  int      `json:"usageCount"`
-	}
-	type oldFolder struct {
-		ID   string `json:"id"`
-		Name string `json:"name"`
-	}
-	type oldData struct {
-		Prompts  []oldPrompt `json:"prompts"`
-		Folders  []oldFolder `json:"folders"`
-		Settings Settings    `json:"settings"`
-	}
-	var legacy oldData
-	loaded := false
-	if raw, err := os.ReadFile(filepath.Join(s.dir, "data.json")); err == nil && json.Unmarshal(raw, &legacy) == nil {
-		loaded = true
-		if legacy.Settings.Shortcut != "" {
-			s.settings.Shortcut = legacy.Settings.Shortcut
-		}
-		if legacy.Settings.Theme != "" {
-			s.settings.Theme = legacy.Settings.Theme
-		}
-		s.settings.ShortcutEnabled = legacy.Settings.ShortcutEnabled
-		s.settings.StartAtLogin = legacy.Settings.StartAtLogin
-	} else if raw, err := os.ReadFile(filepath.Join(s.dir, "prompts-data", "prompts.json")); err == nil && json.Unmarshal(raw, &legacy.Prompts) == nil {
-		loaded = true
-		if fraw, err := os.ReadFile(filepath.Join(s.dir, "prompts-data", "folders.json")); err == nil {
-			_ = json.Unmarshal(fraw, &legacy.Folders)
-		}
-	}
-	if !loaded || len(legacy.Prompts) == 0 {
-		return ""
-	}
-	folderNames := map[string]string{}
-	for _, f := range legacy.Folders {
-		if name := slugify(f.Name); name != "" {
-			folderNames[f.ID] = name
-		}
-	}
-	dest := filepath.Join(s.dir, "prompts")
-	if err := os.MkdirAll(dest, 0o755); err != nil {
-		return ""
-	}
-	wrote := false
-	for _, p := range legacy.Prompts {
-		if strings.TrimSpace(p.Title) == "" || strings.TrimSpace(p.Content) == "" {
-			continue
-		}
-		sub := folderNames[p.FolderID]
-		filePath, slug, err := uniqueMarkdownPath(dest, sub, p.Title)
-		if err != nil {
-			continue
-		}
-		raw := formatMarkdownFile(slug, p.Title, p.Description, p.Tags, p.Content)
-		if writeFileAtomic(filePath, raw) == nil {
-			wrote = true
-			if p.UsageCount > 0 {
-				s.usage[promptID(filePath)] = p.UsageCount
-			}
-		}
-	}
-	if wrote && len(s.usage) > 0 {
-		_ = s.saveUsageLocked()
-	}
-	if wrote {
-		return dest
-	}
-	return ""
-}
-
 func (s *Store) watchLoop() {
+	defer close(s.watchDone)
 	ticker := time.NewTicker(1500 * time.Millisecond)
 	defer ticker.Stop()
 	for {
@@ -265,6 +192,10 @@ func (s *Store) watchLoop() {
 				continue
 			}
 			s.mu.Lock()
+			if !slices.Equal(srcs, s.settings.Sources) {
+				s.mu.Unlock()
+				continue
+			}
 			s.rescanLocked()
 			s.fingerprint = nextFP
 			cb := s.onChange
@@ -286,6 +217,7 @@ func (s *Store) OnChange(fn func()) {
 
 func (s *Store) Close() error {
 	s.closeOnce.Do(func() { close(s.stopCh) })
+	<-s.watchDone
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.timer != nil {
@@ -434,6 +366,9 @@ func (s *Store) AddSource(rawPath string) (Source, error) {
 	if err != nil {
 		return Source{}, err
 	}
+	if isBlockedSourceDir(abs) {
+		return Source{}, errors.New("folder cannot be a system, home, bundle, or sensitive directory")
+	}
 	fi, err := os.Stat(abs)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -519,8 +454,10 @@ func (s *Store) CreatePrompt(in Prompt) (Prompt, error) {
 				s.mu.Unlock()
 				return Prompt{}, err
 			}
-			s.settings.Sources = append(s.settings.Sources, def)
-			_ = s.saveConfigLocked()
+			if !slices.Contains(s.settings.Sources, def) {
+				s.settings.Sources = append(s.settings.Sources, def)
+				_ = s.saveConfigLocked()
+			}
 			sourceRoot = def
 		}
 	} else if !slices.Contains(s.settings.Sources, sourceRoot) {
@@ -540,7 +477,11 @@ func (s *Store) CreatePrompt(in Prompt) (Prompt, error) {
 		s.mu.Unlock()
 		return Prompt{}, errors.New("invalid target path")
 	}
-	raw := formatMarkdownFile(slug, in.Title, in.Description, in.Tags, in.Content)
+	raw := formatMarkdownFile(slug, in.Title, in.Description, in.Tags, in.Content, nil)
+	if len(raw) > maxMarkdownBytes {
+		s.mu.Unlock()
+		return Prompt{}, errors.New("prompt exceeds 256 KiB limit")
+	}
 	if err := writeFileAtomic(filePath, raw); err != nil {
 		s.mu.Unlock()
 		return Prompt{}, err
@@ -599,7 +540,15 @@ func (s *Store) UpdatePrompt(id string, in Prompt) (Prompt, error) {
 		s.mu.Unlock()
 		return Prompt{}, errors.New("invalid target path")
 	}
-	raw := formatMarkdownFile(targetSlug, in.Title, in.Description, in.Tags, in.Content)
+	var extraFM []string
+	if prevRaw, err := os.ReadFile(cur.FilePath); err == nil {
+		extraFM = parseFrontmatter(string(prevRaw)).extraFM
+	}
+	raw := formatMarkdownFile(targetSlug, in.Title, in.Description, in.Tags, in.Content, extraFM)
+	if len(raw) > maxMarkdownBytes {
+		s.mu.Unlock()
+		return Prompt{}, errors.New("prompt exceeds 256 KiB limit")
+	}
 	if err := writeFileAtomic(targetPath, raw); err != nil {
 		s.mu.Unlock()
 		return Prompt{}, err
@@ -699,18 +648,11 @@ func (s *Store) UpdateSettings(in Settings) (Settings, error) {
 	if in.Theme == "light" || in.Theme == "dark" || in.Theme == "system" {
 		next.Theme = in.Theme
 	}
-	if in.Sources != nil {
-		next.Sources = in.Sources
-	}
 	s.settings = next
 	s.normalizeSettings()
 	if err := s.saveConfigLocked(); err != nil {
 		s.mu.Unlock()
 		return Settings{}, err
-	}
-	if in.Sources != nil {
-		s.rescanLocked()
-		s.fingerprint = sourceFingerprint(s.settings.Sources)
 	}
 	saved := s.cloneSettingsLocked()
 	cb := s.onChange

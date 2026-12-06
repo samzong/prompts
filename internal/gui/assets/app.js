@@ -125,22 +125,25 @@ function renderSidebar() {
     })
   );
 
+  $("#btnAddSource").hidden = !state.desktop;
   $("#navSources").replaceChildren(
     ...(state.sources.length
       ? state.sources.map((src) => {
-          const rowActions = [
-            state.desktop && btn(null, "icon-btn", (e) => {
-              e.stopPropagation();
-              api("POST", "/api/open-data-dir", { path: src.path }).catch((err) => toast(err.message, true));
-            }, { title: "Open in Finder" }, "folderOpen"),
-            btn(null, "icon-btn danger-txt", (e) => {
-              e.stopPropagation();
-              confirmDelete("Unmount Folder", `Remove "${src.name}" from Prompts? Markdown files on disk are not deleted.`, async () => {
-                await api("DELETE", "/api/sources", { path: src.path });
-                if (state.source === src.path) state.source = "";
-              });
-            }, { title: "Unmount" }, "close"),
-          ].filter(Boolean);
+          const rowActions = state.desktop
+            ? [
+                btn(null, "icon-btn", (e) => {
+                  e.stopPropagation();
+                  api("POST", "/api/open-data-dir", { path: src.path }).catch((err) => toast(err.message, true));
+                }, { title: "Open in Finder" }, "folderOpen"),
+                btn(null, "icon-btn danger-txt", (e) => {
+                  e.stopPropagation();
+                  confirmDelete("Unmount Folder", `Remove "${src.name}" from Prompts? Markdown files on disk are not deleted.`, async () => {
+                    await api("DELETE", "/api/sources", { path: src.path });
+                    if (state.source === src.path) state.source = "";
+                  });
+                }, { title: "Unmount" }, "close"),
+              ]
+            : [];
           return navRow("folder", src.name, src.count, state.view === "list" && state.source === src.path,
             () => { state.view = "list"; state.source = src.path; state.tag = ""; render(); },
             rowActions

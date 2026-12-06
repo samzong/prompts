@@ -107,12 +107,17 @@ func TestAPICRUDSearchPasteAndSecurityGuards(t *testing.T) {
 		t.Fatalf("expected clipboard injection + copy/paste, got %d / copied=%q", pasteRec.Code, host.copied)
 	}
 
-	themeReq := httptest.NewRequest(http.MethodPut, "/api/settings", bytes.NewBufferString(`{"shortcut":"CmdOrCtrl+Shift+P","shortcutEnabled":true,"autoPaste":true,"theme":"light"}`))
+	themeReq := httptest.NewRequest(http.MethodPut, "/api/settings", bytes.NewBufferString(`{"shortcut":"CmdOrCtrl+Shift+P","shortcutEnabled":true,"autoPaste":true,"theme":"light","sources":["/etc"]}`))
 	themeReq.Header.Set("Content-Type", "application/json")
 	themeRec := httptest.NewRecorder()
 	h.ServeHTTP(themeRec, themeReq)
 	if themeRec.Code != http.StatusOK || host.theme != "light" {
 		t.Fatalf("expected theme callback, got %d / theme=%q", themeRec.Code, host.theme)
+	}
+	for _, s := range st.Settings().Sources {
+		if s == "/etc" {
+			t.Fatal("PUT /api/settings must not modify sources")
+		}
 	}
 
 	extraDir := t.TempDir()
@@ -180,6 +185,24 @@ func TestWebModeBlocksNullOriginTextPlainCrossSiteAndDNSRebind(t *testing.T) {
 	h.ServeHTTP(textRec, textPlain)
 	if textRec.Code != http.StatusUnsupportedMediaType {
 		t.Fatalf("expected 415 for text/plain POST, got %d", textRec.Code)
+	}
+
+	crossPort := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:17321/api/prompts", bytes.NewBufferString(`{"title":"x","content":"y"}`))
+	crossPort.Header.Set("Origin", "http://127.0.0.1:9999")
+	crossPort.Header.Set("Content-Type", "application/json")
+	crossPortRec := httptest.NewRecorder()
+	h.ServeHTTP(crossPortRec, crossPort)
+	if crossPortRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for cross-port Origin in web mode, got %d", crossPortRec.Code)
+	}
+
+	webSrc := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:17321/api/sources", bytes.NewBufferString(`{"path":"/tmp"}`))
+	webSrc.Header.Set("Origin", "http://127.0.0.1:17321")
+	webSrc.Header.Set("Content-Type", "application/json")
+	webSrcRec := httptest.NewRecorder()
+	h.ServeHTTP(webSrcRec, webSrc)
+	if webSrcRec.Code != http.StatusNotImplemented {
+		t.Fatalf("expected 501 for POST /api/sources in web mode, got %d", webSrcRec.Code)
 	}
 
 	okReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:17321/api/prompts", bytes.NewBufferString(`{"title":"Local","content":"Body"}`))

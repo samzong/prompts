@@ -67,7 +67,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
-			if !s.allowedOrigin(r.Header.Get("Origin")) {
+			if !s.allowedOrigin(r.Header.Get("Origin"), r.Host) {
 				writeErr(w, http.StatusForbidden, "origin not allowed")
 				return
 			}
@@ -226,6 +226,10 @@ func (s *Server) copyPrompt(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) addSource(w http.ResponseWriter, r *http.Request) {
+	if !s.isDesktop() {
+		writeErr(w, http.StatusNotImplemented, "manage folders in desktop app or config.json")
+		return
+	}
 	var req struct{ Path string `json:"path"` }
 	if !decodeJSON(w, r, &req) {
 		return
@@ -239,6 +243,10 @@ func (s *Server) addSource(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) removeSource(w http.ResponseWriter, r *http.Request) {
+	if !s.isDesktop() {
+		writeErr(w, http.StatusNotImplemented, "manage folders in desktop app or config.json")
+		return
+	}
 	var req struct{ Path string `json:"path"` }
 	if !decodeJSON(w, r, &req) {
 		return
@@ -339,6 +347,10 @@ func (s *Server) openDataDir(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if fi, err := os.Stat(target); err != nil || !fi.IsDir() {
+		writeErr(w, http.StatusBadRequest, "folder does not exist")
+		return
+	}
 	if err := s.host.OpenDataDir(target); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -354,7 +366,7 @@ func (s *Server) allowedHost(raw string) bool {
 	return s.extraHosts[h]
 }
 
-func (s *Server) allowedOrigin(origin string) bool {
+func (s *Server) allowedOrigin(origin, reqHost string) bool {
 	if origin == "" {
 		return true
 	}
@@ -368,6 +380,9 @@ func (s *Server) allowedOrigin(origin string) bool {
 	h := strings.ToLower(u.Hostname())
 	if s.isDesktop() && (u.Scheme == "wails" || h == "wails.localhost") {
 		return true
+	}
+	if !s.isDesktop() && reqHost != "" && !strings.EqualFold(u.Host, strings.TrimSpace(reqHost)) {
+		return false
 	}
 	return h == "localhost" || h == "127.0.0.1" || h == "::1" || s.extraHosts[h]
 }

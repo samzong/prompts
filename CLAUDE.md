@@ -1,220 +1,36 @@
 # CLAUDE.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+This file describes the layout, commands, and release rules for this repository.
 
 ## Project Overview
 
-Prompts is a system-level prompt management desktop application built with Tauri v2 and React. It allows users to organize, search, and quickly access prompt templates with features like folders, tags, global shortcuts, and a quick picker interface.
-
-**Tech Stack:**
-- Frontend: React 18.3.1 + TypeScript 5.6.2 + Tailwind CSS
-- Backend: Tauri 2.5.0 (Rust) 
-- State Management: Zustand 5.0.2
-- Build Tool: Vite 6.0.3
+Prompts is a local prompt manager built with Go, Wails v3, and plain embedded HTML, CSS, and JavaScript. One Go binary provides the desktop application, local web server (`prompts web`), and CLI subcommands (`ls`, `search`, `copy`, `add`, `path`).
 
 ## Development Commands
 
-### Essential Commands
+Run these commands from the repository root:
+
 ```bash
-# Start development server
-npm run tauri:dev
-
-# Build for production
-npm run tauri:build
-
-# Build for debug
-npm run tauri:build:debug
-
-# Type checking
-npm run type-check
-
-# Linting
-npm run lint
-npm run lint:fix
-
-# Install dependencies
-npm install
-```
-
-### Using Makefile (Recommended)
-```bash
-# Development
-make dev                    # Start development server
-make install               # Install all dependencies
-
-# Building
-make build                 # Build for current platform
-make build-all             # Build for all platforms (macOS M1/Intel, Windows)
-make build-macos-arm64     # Build for macOS Apple Silicon
-make build-macos-intel     # Build for macOS Intel
-
-# Utilities
-make doctor                # Check development environment
-make clean                 # Clean build files
-make info                  # Show project information
+make test    # Run go vet and go test -race for both default and nogui tags
+make bench   # Run internal/store search and copy benchmarks
+make build   # Build dist/prompts (uses build/darwin/footprint-overlay.sh on macOS)
+make app     # Assemble dist/Prompts.app on macOS
+make cli     # Build CGO_ENABLED=0 headless dist/prompts-cli (-tags nogui)
+make dev     # Run the desktop application directly with go run .
 ```
 
 ## Architecture
 
-### Frontend Structure (`src/`)
-- `components/`: Reusable UI components
-  - `ui/`: Generic UI components (Button, Modal, Toast, etc.)
-  - `prompt/`: Prompt-specific components (PromptCard, PromptEditor, etc.)
-  - `layout/`: Layout components (Header, Footer, Navigation, etc.)
-- `services/`: Business logic and data access
-  - `promptService.ts`: Core prompt CRUD operations
-  - `settingsService.ts`: Application settings management
-  - `storage.ts`: File system operations
-  - `importExportService.ts`: Data import/export functionality
-- `store/`: Zustand global state management
-- `hooks/`: Custom React hooks
+- `main.go`: parses CLI subcommands (`web`, `ls`, `search`, `copy`, `add`, `path`, `version`) and launches the desktop application when no subcommand is given.
+- `internal/store/store.go`: single source of truth for prompts, folders, tags, and configuration. It maintains an in-memory search index, writes `data.json` atomically, debounces usage count writes by 2 seconds, and migrates legacy `prompts-data/*.json` files on first run.
+- `internal/api/handler.go`: serves `/api/*` JSON endpoints and embedded static assets through one `http.Handler`, enforces same-origin checks on mutating API calls, and checks the latest GitHub release.
+- `internal/gui/app.go`: Wails v3 desktop host (`!nogui` build tag). It manages the system tray, global shortcut, single-instance handoff, pre-warmed Quick Picker window, and lightweight main window destruction on close.
+- `internal/gui/assets/`: static `index.html`, `picker.html`, `app.css`, `app.js`, and `picker.js` embedded with `//go:embed`. No frontend build step or npm package is used.
+- `internal/autostart/`: writes the macOS LaunchAgent plist or Windows Registry Run entry.
 
-### Backend Structure (`src-tauri/src/`)
-- `main.rs`: Application entry point
-- `lib.rs`: Tauri commands and system integrations
-- Key features implemented:
-  - Global shortcuts (Cmd+Shift+P for quick picker)
-  - System tray integration
-  - Window management (main window + quick picker)
-  - File system operations via Tauri plugins
+## Release Process
 
-### Data Models
-```typescript
-interface Prompt {
-  id: string;
-  title: string;
-  content: string;
-  description?: string;
-  variables: string[];  // Auto-extracted from {variable} syntax
-  tags: string[];
-  folderId?: string;
-  createdAt: Date;
-  updatedAt: Date;
-  usageCount?: number;
-}
-
-interface Folder {
-  id: string;
-  name: string;
-  description?: string;
-  createdAt: Date;
-  updatedAt: Date;
-}
-```
-
-## Key Features
-
-### Dual Window System
-- **Main Window**: Full application interface for managing prompts
-- **Quick Picker**: Lightweight overlay window for fast prompt access
-  - Triggered by global shortcut (default: Cmd+Shift+P)
-  - Appears as floating window above other applications
-
-### System Integration
-- **Global Shortcuts**: Configurable keyboard shortcuts via Tauri
-- **System Tray**: Left click opens Quick Picker, right click toggles main window
-- **Clipboard Integration**: One-click copying of prompt content with variable substitution
-- **Theme Support**: Dark/light mode with system preference detection
-
-### Data Management
-- **Local Storage**: JSON files stored in user's app data directory
-- **Real-time Search**: Search across title, content, tags, and descriptions
-- **Variable System**: Auto-extract and substitute `{variable}` placeholders in prompts
-- **Import/Export**: Backup and restore functionality
-
-## Development Guidelines
-
-### State Management
-- Use Zustand store (`src/store/index.ts`) for global state
-- Local component state with `useState` for UI-only state
-- Store handles all business logic and API calls to services
-
-### Component Patterns
-- Functional components with TypeScript interfaces
-- Extract reusable UI components to `src/components/ui/`
-- Use compound component patterns for complex UI (e.g., PromptEditor)
-
-### File Operations
-All file operations go through the storage service which uses Tauri's fs plugin:
-```typescript
-// Example: Reading prompts
-import { storageService } from './services/storage';
-const prompts = await storageService.loadPrompts();
-```
-
-### Tauri Commands
-Backend commands are defined in `src-tauri/src/lib.rs` and called from frontend:
-```typescript
-import { invoke } from '@tauri-apps/api/core';
-await invoke('toggle_quick_picker');
-```
-
-### Styling
-- Tailwind CSS with custom component classes
-- Dark mode support via CSS variables
-- Responsive design (grid/list view modes)
-
-## Testing
-
-Currently no formal testing setup. When adding tests:
-- Frontend: Consider Vitest + React Testing Library
-- Backend: Use Rust's built-in test framework with `cargo test`
-- E2E: Tauri supports Playwright integration
-
-## Common Development Tasks
-
-### Adding New Prompt Fields
-1. Update `Prompt` interface in `src/store/index.ts`
-2. Update database schema in `src/services/storage.ts`
-3. Update UI components in `src/components/prompt/`
-4. Update form validation in `PromptEditor`
-
-### Adding New Tauri Commands
-1. Define command in `src-tauri/src/lib.rs`
-2. Add to invoke_handler in `main.rs`
-3. Create TypeScript wrapper in appropriate service file
-
-### Adding New System Integrations
-- All system-level features go through Tauri plugins
-- Check existing plugins in `src-tauri/Cargo.toml`
-- Follow Tauri v2 security model and permissions
-
-## Build and Release
-
-### Multi-platform Building
-The project supports building for multiple platforms:
-- macOS (Intel and Apple Silicon)
-- Windows (x86_64)
-
-**Windows Cross-compilation from macOS:**
-- First-time setup: `make setup-windows-cross` (automatically installs dependencies)
-- Build: `make build-windows`
-- The setup includes installing xwin, downloading Windows SDK, and configuring Cargo
-- Dependencies are cached in `~/.xwin` for reuse across projects
-
-**Building all platforms:**
-- Use `make build-all` for all platforms
-
-### Release Process
-- Use `scripts/release.sh` for automated releases. Install git-cliff 2.14.1 first.
-- The script writes `CHANGELOG.md` before the release commit and tag.
-- To inspect notes without publishing, run `git-cliff --current` at a release tag.
-- Release CI rejects invalid tags, unequal manifest versions, and notes without change entries.
-- Live release publication was not tested during the baseline alignment.
-- Homebrew updates run in `samzong/homebrew-tap`.
-- Build artifacts are stored in `releases/` directory
-
-## Security Considerations
-
-- Tauri security model with minimal permissions
-- Local file system access only (no network requests)
-- Content Security Policy configured in `tauri.conf.json`
-- User data stored in platform-appropriate app data directories
-
-## Important Notes
-
-- This is a desktop-only application (no web or mobile versions)
-- All data is stored locally - no cloud sync or external services
-- Variable extraction happens automatically from `{variable}` syntax in prompt content
-- Quick Picker auto-hides when losing focus
-- Global shortcuts are configurable and persistent across app restarts
+1. Keep `VERSION` and `var version = "..."` in `main.go` equal at all times.
+2. Run `./scripts/release.sh <version>` with `git-cliff` 2.14.1 installed to update `VERSION`, `main.go`, and `CHANGELOG.md`, run `make test`, commit with sign-off, and tag `v<version>`.
+3. Release CI validates the tag with `scripts/check-release-tag.py`, runs `make test`, `make app`, and `make cli`, builds macOS, Windows, and Linux CLI artifacts, and publishes checksums.
+4. Homebrew updates run in `samzong/homebrew-tap`.

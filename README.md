@@ -1,151 +1,50 @@
 # Prompts
 
-> **"We only manage prompts, the future of LLMs is prompt engineering."**
+Prompts is a local prompt manager for macOS and Windows. It runs as a desktop application, a local web server, and a command-line tool from one Go binary.
 
-A free and open source prompt management tool for Users. System-level prompt management tool that's not bound by any specific application.
+## Architecture
 
-https://github.com/user-attachments/assets/50b02fe6-e81b-4cbb-bf89-c5fb9997ca1b
+Prompts uses Go, Wails v3, and plain HTML, CSS, and JavaScript with no frontend bundler.
 
-## ✨ Product Features
+- `internal/store`: holds all prompts, folders, tags, and configuration in memory, builds a lowercase search index, writes `data.json` atomically, and migrates legacy `prompts-data/*.json` files without deleting them.
+- `internal/api`: serves the JSON API and the embedded web assets through one `http.Handler`.
+- `internal/gui`: runs the system tray, global shortcut, Quick Picker overlay, and main window. Closing the main window destroys its webview so background memory stays low.
+- `internal/autostart`: configures login startup on macOS and Windows.
 
-### 🏠 **Main Application**
+## Features
 
-#### **Prompt Management**
+- Main window: create, edit, filter, and delete prompts, folders, and tags.
+- Variable templates: detect `{variable}` placeholders automatically, fill values in the detail view, and copy raw or substituted text.
+- Quick Picker: press the global shortcut (`CmdOrCtrl+Shift+P` by default) or click the tray icon to search and copy a prompt with keyboard navigation.
+- Local web mode: run `prompts web` to open the same interface in a browser on `127.0.0.1:17321`.
+- CLI mode: run `prompts ls`, `prompts search`, `prompts copy`, `prompts add`, and `prompts path` from a terminal.
+- Settings: switch Light, Dark, or System themes immediately, record a global shortcut, toggle login startup, open the data directory, and look up the latest GitHub release.
 
-- **Create & Edit**: Rich editor with title, description, content, tags, and folder organization
-- **Smart Variables**: Auto-detect `{variable}` syntax for dynamic content replacement
-- **One-click Copy**: Copy prompts to clipboard with usage tracking
-- **Detailed View**: Dedicated preview page with variable substitution interface
+## Commands
 
-#### **Organization System**
+Run these commands from the repository root.
 
-- **Folders**: Create hierarchical structure, drag-and-drop organization, right-click menus
-- **Tags**: Multi-tag support with color coding and usage statistics
-- **Views**: Switch between grid (cards) and list layouts
-- **Filtering**: Multi-dimensional filtering by folders, tags, and custom categories
+```bash
+make dev     # Run the desktop app in development mode
+make build   # Build dist/prompts for the current platform
+make app     # Build dist/Prompts.app on macOS
+make cli     # Build dist/prompts-cli with CGO_ENABLED=0 and -tags nogui
+make test    # Run go vet and go test with -race for GUI and nogui builds
+make bench   # Run store search and usage benchmarks
+```
 
-#### **Advanced Search**
+Use the CLI subcommands with a built binary.
 
-- **Real-time Search**: Instant results across titles, content, descriptions, and tags
-- **Smart Ranking**: Title matches prioritized, prefix matching bonus
-- **Live Filtering**: Dynamic results as you type
+```bash
+prompts                                   # Launch the desktop app
+prompts web --addr 127.0.0.1:17321        # Serve the web UI locally
+prompts ls --tag dev                      # List prompts with a tag
+prompts search "code review"              # Search prompts by rank
+prompts copy "Code Review" --var lang=Go  # Substitute variables and copy
+prompts add --title "T" --content "C"     # Add a prompt from the terminal
+prompts path                              # Print the data directory path
+```
 
-### ⚡ **Quick Picker (System-wide Access)**
+## Data Storage
 
-#### **Global Shortcut Access**
-
-- **Default**: `Cmd+Shift+P` (fully customizable)
-- **System-wide**: Works from any application
-- **Floating Window**: Non-intrusive overlay that auto-hides
-
-#### **Lightning-fast Search**
-
-- **Intelligent Ranking**: Prioritizes title matches and recent usage
-- **Keyboard Navigation**: `↑↓` to navigate, `Enter` to copy, `Esc` to close
-- **Real-time Results**: Shows all matching prompts as you type
-- **Smart Filtering**: Empty search shows no results, encouraging focused search
-
-### 🔧 **Smart Variable System**
-
-#### **Dynamic Content**
-
-- **Auto-detection**: Recognizes `{variable}` patterns in prompt content
-- **Live Preview**: Real-time content preview with variable substitution
-- **Flexible Input**: Fill variables through intuitive interface
-- **Copy Options**: Choose between original or processed content
-
-### 📊 **Data Management**
-
-#### **Import/Export**
-
-- **Multiple Formats**: JSON (complete), CSV (tabular), Markdown (readable)
-- **Smart Import**: Duplicate detection with preview and confirmation
-- **Backup System**: Manual export to any location, import restoration
-
-#### **Usage Analytics**
-
-- **Statistics Dashboard**: Total prompts, tags, folders, usage counts
-- **Activity Tracking**: Recent creation and update metrics (7-day window)
-- **Usage Monitoring**: Automatic copy count tracking
-
-### ⚙️ **System Integration & Settings**
-
-#### **Deep System Integration**
-
-- **System Tray**:
-  - Left-click: Open Quick Picker
-  - Right-click: Toggle main window
-- **Startup Options**: Launch on system boot
-- **Dock Control**: Show/hide in macOS Dock
-
-#### **Personalization**
-
-- **Themes**: Light, Dark, or System-following themes
-- **Custom Shortcuts**: Configure global hotkey combinations
-- **Interface Options**: Collapsible sidebar, view preferences
-
-#### **Settings Management**
-
-- **Easy Configuration**: All settings in one place
-- **Reset Options**: Restore defaults with confirmation
-- **Live Updates**: Changes apply immediately
-
-### 💻 **User Experience**
-
-#### **Intuitive Interface**
-
-- **Context Menus**: Right-click operations for folders and tags
-- **Hover Actions**: Show action buttons on card hover
-- **Smart Dialogs**: Confirmation prompts for destructive actions
-- **Status Feedback**: Toast notifications for all operations
-
-#### **Keyboard-friendly**
-
-- **Editor Shortcuts**: `Ctrl+S` save, `Esc` cancel, `Ctrl+C` copy
-- **Navigation**: Full keyboard navigation support
-- **Accessibility**: Proper focus management and screen reader support
-
-#### **Responsive Design**
-
-- **Dual Windows**: Main manager + lightweight Quick Picker
-- **Memory Management**: Efficient state persistence
-- **Performance**: Optimized for large prompt collections
-
-### 🎯 **Use Cases**
-
-**Perfect for:**
-
-- **AI Engineers**: Managing prompt libraries for different models
-- **Content Creators**: Organizing writing templates and creative prompts
-- **Developers**: Code review templates, documentation snippets
-- **Professionals**: Email templates, meeting agendas, standard responses
-- **Researchers**: Question sets, interview guides, analysis frameworks
-
-### 📱 **Cross-platform Support**
-
-- **macOS**: Native Apple Silicon and Intel support
-- **Windows**: Full feature parity with cross-compilation
-- **Local-first**: All data stored locally, no cloud dependencies
-
-## Development
-
-### Getting Started
-
-- `npm install` - Install dependencies
-- `npm run tauri:dev` - Start Tauri development mode
-
-### Building
-
-- `make build` - Build for current platform
-- `make build-all` - Build for all platforms (macOS Intel/ARM64, Windows)
-- `make build-macos-arm64` - Build for macOS Apple Silicon
-- `make build-macos-intel` - Build for macOS Intel
-- `make build-windows` - Build for Windows (auto-setup cross-compilation)
-
-### Windows Cross-compilation
-
-On macOS, Windows builds are fully automated:
-
-- First time: `make build-windows` (automatically installs xwin and Windows SDK)
-- Subsequent builds: `make build-windows` (uses cached dependencies)
-- Clean environment: `make clean-all` (removes all cached dependencies)
+Prompts stores all data in one human-readable `data.json` file inside the platform application directory (`~/Library/Application Support/com.samzong.prompts` on macOS, `%APPDATA%\com.samzong.prompts` on Windows). Set `PROMPTS_DATA_DIR` to override this location. On first launch, Prompts imports existing legacy `prompts-data/*.json` and `prompts/settings.json` files without modifying them.

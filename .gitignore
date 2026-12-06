@@ -1,29 +1,9 @@
-# Logs
-logs
-*.log
-npm-debug.log*
-yarn-debug.log*
-yarn-error.log*
-pnpm-debug.log*
-lerna-debug.log*
-
-node_modules
-dist
-releases
-dist-ssr
+dist/
+releases/
+.overlay/
+.local/
 *.local
-.xwin-cache
-
-# Windows 交叉编译工具
-.cargo/config.toml
-
-# Editor directories and files
+.DS_Store
 .vscode/*
 !.vscode/extensions.json
-.idea
-.DS_Store
-*.suo
-*.ntvs*
-*.njsproj
-*.sln
-*.sw?
+.idea/

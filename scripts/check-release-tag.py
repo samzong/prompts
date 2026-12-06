@@ -1,8 +1,6 @@
-import json
 import os
 import re
 import sys
-import tomllib
 from pathlib import Path
 
 
@@ -12,14 +10,14 @@ if not re.fullmatch(pattern, tag):
     sys.exit(f"Invalid SemVer release tag: {tag}")
 
 version = tag[1:]
-versions = {
-    "package.json": json.loads(Path("package.json").read_text())["version"],
-    "src-tauri/Cargo.toml": tomllib.loads(Path("src-tauri/Cargo.toml").read_text())["package"]["version"],
-    "src-tauri/tauri.conf.json": json.loads(Path("src-tauri/tauri.conf.json").read_text())["version"],
-}
-for path, manifest_version in versions.items():
-    if manifest_version != version:
-        sys.exit(f"{path} version {manifest_version!r} does not match tag version {version!r}")
+file_version = Path("VERSION").read_text().strip()
+if file_version != version:
+    sys.exit(f"VERSION {file_version!r} does not match tag version {version!r}")
+
+main_go = Path("main.go").read_text()
+match = re.search(r'var version = "([^"]+)"', main_go)
+if not match or match.group(1) != version:
+    sys.exit(f"main.go version does not match tag version {version!r}")
 
 is_prerelease = "-" in version
 metadata = (

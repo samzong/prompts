@@ -1,245 +1,53 @@
-# 项目名称和版本
-PROJECT_NAME := prompts
-VERSION := 0.1.9
+VERSION := $(shell cat VERSION)
+LDFLAGS := -s -w -X main.version=$(VERSION)
+OVERLAY = F=$$(sh build/darwin/footprint-overlay.sh .overlay) || exit 1;
 
-# 颜色配置
-RED := \033[31m
-GREEN := \033[32m
-YELLOW := \033[33m
-BLUE := \033[34m
-MAGENTA := \033[35m
-CYAN := \033[36m
-WHITE := \033[37m
-RESET := \033[0m
-
-# 平台检测
-UNAME_S := $(shell uname -s)
-UNAME_M := $(shell uname -m)
-
-# 构建目标平台
-ifeq ($(UNAME_S),Linux)
-    PLATFORM := linux
-endif
-ifeq ($(UNAME_S),Darwin)
-    PLATFORM := macos
-    # 检测当前 macOS 架构
-    ifeq ($(UNAME_M),arm64)
-        CURRENT_DARWIN_TARGET := aarch64-apple-darwin
-        CURRENT_ARCH := ARM64
-    else
-        CURRENT_DARWIN_TARGET := x86_64-apple-darwin
-        CURRENT_ARCH := Intel
-    endif
-endif
-ifeq ($(UNAME_S),Windows_NT)
-    PLATFORM := windows
+ifeq ($(shell uname -s),Darwin)
+  export CGO_CFLAGS := -mmacosx-version-min=13.0
+  export CGO_LDFLAGS := -mmacosx-version-min=13.0
 endif
 
-# 默认目标
-.DEFAULT_GOAL := help
+.PHONY: build cli dev app test bench clean doctor
 
-# 帮助信息
-.PHONY: help
-help: ## 显示帮助信息
-	@echo "$(CYAN)$(PROJECT_NAME) v$(VERSION)$(RESET)"
-	@echo "$(YELLOW)可用命令:$(RESET)"
-	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | sort | awk 'BEGIN {FS = ":.*?## "}; {printf "  $(GREEN)%-22s$(RESET) %s\n", $$1, $$2}'
-
-# 开发环境
-.PHONY: install
-install: ## 安装项目依赖
-	@echo "$(BLUE)安装前端依赖...$(RESET)"
-	npm install
-	@echo "$(BLUE)安装 Rust 依赖...$(RESET)"
-	cd src-tauri && cargo build --release
-	@echo "$(GREEN)✅ 依赖安装完成$(RESET)"
-
-.PHONY: dev
-dev: ## 启动开发服务器
-	@echo "$(BLUE)启动开发环境...$(RESET)"
-	npm run tauri dev
-
-# 多平台构建
-.PHONY: build-all
-build-all: ## 构建所有支持的平台 (macOS M1, Intel, Windows)
-	@echo "$(BLUE)构建所有支持平台...$(RESET)"
-	$(MAKE) build-macos-arm64
-	$(MAKE) build-macos-intel  
-	$(MAKE) build-windows
-	@echo "$(GREEN)✅ 所有平台构建完成$(RESET)"
-
-.PHONY: build-macos-arm64
-build-macos-arm64: ## 构建 macOS ARM64 (Apple Silicon/M1)
-	@echo "$(BLUE)构建 macOS ARM64 (Apple Silicon)...$(RESET)"
-	npm run tauri build -- --target aarch64-apple-darwin
-	@echo "$(GREEN)✅ macOS ARM64 构建完成$(RESET)"
-
-.PHONY: build-macos-intel
-build-macos-intel: ## 构建 macOS x86_64 (Intel)
-	@echo "$(BLUE)构建 macOS x86_64 (Intel)...$(RESET)"
-	npm run tauri build -- --target x86_64-apple-darwin
-	@echo "$(GREEN)✅ macOS Intel 构建完成$(RESET)"
-
-.PHONY: build-windows
-build-windows: setup-windows-cross ## 构建 Windows 平台安装包
-	@echo "$(BLUE)构建 Windows 平台...$(RESET)"
-	npm run tauri build -- --target x86_64-pc-windows-msvc
-	@echo "$(GREEN)✅ Windows 构建完成$(RESET)"
-
-.PHONY: build
-build: ## 构建当前系统架构
-ifeq ($(PLATFORM),macos)
-	@echo "$(BLUE)构建当前 macOS 平台 ($(CURRENT_ARCH))...$(RESET)"
-	npm run tauri build -- --target $(CURRENT_DARWIN_TARGET)
-	@echo "$(GREEN)✅ macOS $(CURRENT_ARCH) 构建完成$(RESET)"
+build:
+ifeq ($(shell uname -s),Darwin)
+	@$(OVERLAY) go build $$F -tags production -trimpath -ldflags="$(LDFLAGS)" -o dist/prompts .
 else
-	@echo "$(RED)错误: 当前平台 $(PLATFORM) 不支持构建$(RESET)"
-	@exit 1
+	@go build -tags production -trimpath -ldflags="$(LDFLAGS)" -o dist/prompts .
 endif
 
-# 清理
-.PHONY: clean
-clean: ## 清理构建文件
-	@echo "$(BLUE)清理构建文件...$(RESET)"
-	rm -rf dist
-	rm -rf src-tauri/target
-	rm -rf node_modules/.vite
-	@echo "$(GREEN)✅ 清理完成$(RESET)"
+cli:
+	@CGO_ENABLED=0 go build -tags nogui -trimpath -ldflags="$(LDFLAGS)" -o dist/prompts-cli .
 
-.PHONY: clean-all
-clean-all: clean ## 清理所有文件（包括交叉编译环境）
-	@echo "$(BLUE)清理交叉编译环境...$(RESET)"
-	rm -rf .cargo/config.toml
-	rm -rf $(HOME)/.xwin
-	@echo "$(GREEN)✅ 完全清理完成$(RESET)"
+dev:
+	@go run .
 
-# 工具
-.PHONY: setup-targets
-setup-targets: ## 安装跨平台编译目标
-	@echo "$(BLUE)安装跨平台编译目标...$(RESET)"
-	rustup target add x86_64-pc-windows-msvc
-	rustup target add aarch64-apple-darwin
-	rustup target add x86_64-apple-darwin
-	@echo "$(GREEN)✅ 编译目标安装完成$(RESET)"
+app: build
+	@rm -rf dist/Prompts.app dist/prompts.iconset
+	@mkdir -p dist/Prompts.app/Contents/MacOS dist/Prompts.app/Contents/Resources dist/prompts.iconset
+	@cp dist/prompts dist/Prompts.app/Contents/MacOS/prompts
+	@sips -z 16 16 internal/gui/appicon.png --out dist/prompts.iconset/icon_16x16.png >/dev/null
+	@sips -z 32 32 internal/gui/appicon.png --out dist/prompts.iconset/icon_16x16@2x.png >/dev/null
+	@sips -z 32 32 internal/gui/appicon.png --out dist/prompts.iconset/icon_32x32.png >/dev/null
+	@sips -z 64 64 internal/gui/appicon.png --out dist/prompts.iconset/icon_32x32@2x.png >/dev/null
+	@sips -z 128 128 internal/gui/appicon.png --out dist/prompts.iconset/icon_128x128.png >/dev/null
+	@sips -z 256 256 internal/gui/appicon.png --out dist/prompts.iconset/icon_128x128@2x.png >/dev/null
+	@sips -z 256 256 internal/gui/appicon.png --out dist/prompts.iconset/icon_256x256.png >/dev/null
+	@iconutil -c icns dist/prompts.iconset -o dist/Prompts.app/Contents/Resources/prompts.icns
+	@rm -rf dist/prompts.iconset
+	@sed 's/@VERSION@/$(VERSION)/g' build/darwin/Info.plist > dist/Prompts.app/Contents/Info.plist
 
-# Windows 交叉编译设置
-XWIN_DIR := $(HOME)/.xwin
-CARGO_CONFIG_FILE := .cargo/config.toml
+test:
+	@go vet ./...
+	@go vet -tags nogui ./...
+	@go test -race ./...
+	@go test -tags nogui ./...
 
-.PHONY: check-xwin
-check-xwin:
-	@if ! command -v xwin >/dev/null 2>&1; then \
-		echo "$(YELLOW)xwin 未安装，正在安装...$(RESET)"; \
-		cargo install xwin; \
-	fi
+bench:
+	@go test -bench=. -benchmem ./internal/store/...
 
-.PHONY: setup-xwin-sdk
-setup-xwin-sdk: check-xwin
-	@if [ ! -d "$(XWIN_DIR)" ]; then \
-		echo "$(YELLOW)Windows SDK 未下载，正在下载到 $(XWIN_DIR)...$(RESET)"; \
-		mkdir -p $(XWIN_DIR); \
-		xwin --accept-license splat --output $(XWIN_DIR); \
-	else \
-		echo "$(GREEN)Windows SDK 已存在于 $(XWIN_DIR)$(RESET)"; \
-	fi
+clean:
+	@rm -rf dist .overlay
 
-.PHONY: setup-cargo-config
-setup-cargo-config:
-	@mkdir -p .cargo
-	@if [ ! -f "$(CARGO_CONFIG_FILE)" ]; then \
-		echo "$(YELLOW)创建 Cargo 配置文件...$(RESET)"; \
-		echo '[target.x86_64-pc-windows-msvc]' > $(CARGO_CONFIG_FILE); \
-		echo 'linker = "lld-link"' >> $(CARGO_CONFIG_FILE); \
-		echo 'rustflags = [' >> $(CARGO_CONFIG_FILE); \
-		echo '  "-Lnative=$(XWIN_DIR)/crt/lib/x86_64",' >> $(CARGO_CONFIG_FILE); \
-		echo '  "-Lnative=$(XWIN_DIR)/sdk/lib/um/x86_64",' >> $(CARGO_CONFIG_FILE); \
-		echo '  "-Lnative=$(XWIN_DIR)/sdk/lib/ucrt/x86_64",' >> $(CARGO_CONFIG_FILE); \
-		echo ']' >> $(CARGO_CONFIG_FILE); \
-		echo '' >> $(CARGO_CONFIG_FILE); \
-		echo '[env]' >> $(CARGO_CONFIG_FILE); \
-		echo 'CC_x86_64_pc_windows_msvc = "clang-cl --target=x86_64-pc-windows-msvc"' >> $(CARGO_CONFIG_FILE); \
-		echo 'CXX_x86_64_pc_windows_msvc = "clang-cl --target=x86_64-pc-windows-msvc"' >> $(CARGO_CONFIG_FILE); \
-		echo 'AR_x86_64_pc_windows_msvc = "llvm-lib"' >> $(CARGO_CONFIG_FILE); \
-		echo "$(GREEN)✅ Cargo 配置文件已创建$(RESET)"; \
-	else \
-		echo "$(GREEN)Cargo 配置文件已存在$(RESET)"; \
-	fi
-
-.PHONY: setup-windows-cross
-setup-windows-cross: setup-targets setup-xwin-sdk setup-cargo-config ## 设置 Windows 交叉编译环境
-	@echo "$(GREEN)✅ Windows 交叉编译环境配置完成$(RESET)"
-
-.PHONY: update
-update: ## 更新依赖
-	@echo "$(BLUE)更新前端依赖...$(RESET)"
-	npm update
-	@echo "$(BLUE)更新 Rust 依赖...$(RESET)"
-	cd src-tauri && cargo update
-	@echo "$(GREEN)✅ 依赖更新完成$(RESET)"
-
-.PHONY: doctor
-doctor: ## 检查开发环境
-	@echo "$(BLUE)检查开发环境...$(RESET)"
-	@echo "Node.js: $(shell node --version || echo '$(RED)未安装$(RESET)')"
-	@echo "npm: $(shell npm --version || echo '$(RED)未安装$(RESET)')"
-	@echo "Rust: $(shell rustc --version || echo '$(RED)未安装$(RESET)')"
-	@echo "Cargo: $(shell cargo --version || echo '$(RED)未安装$(RESET)')"
-	@echo "Tauri CLI: $(shell npm run tauri -- --version 2>/dev/null | head -1 || echo '$(RED)未安装$(RESET)')"
-
-.PHONY: info
-info: ## 显示详细项目和环境信息
-	@echo "$(CYAN)项目信息:$(RESET)"
-	@echo "  项目名称: $(PROJECT_NAME)"
-	@echo "  版本: $(VERSION)"
-	@echo "  平台: $(PLATFORM)"
-	@echo ""
-	npm run tauri info
-
-.PHONY: icon
-icon: ## 生成应用图标（需要 icon.png 文件）
-	npm run tauri icon
-
-# 版本发布
-.PHONY: release
-release: ## 发布新版本 (usage: make release VERSION=x.x.x)
-	@if [ -z "$(VERSION)" ]; then \
-		echo "$(RED)错误: 请指定版本号$(RESET)"; \
-		echo "使用方法: make release VERSION=x.x.x"; \
-		exit 1; \
-	fi
-	@echo "$(BLUE)发布版本 $(VERSION)...$(RESET)"
-	./scripts/release.sh $(VERSION)
-
-.PHONY: release-patch
-release-patch: ## 发布补丁版本 (0.1.0 -> 0.1.1)
-	@CURRENT_VERSION=$$(grep '"version"' package.json | head -1 | awk -F: '{ print $$2 }' | sed 's/[", ]//g'); \
-	PATCH_VERSION=$$(echo $$CURRENT_VERSION | awk -F. '{print $$1"."$$2"."($$3+1)}'); \
-	echo "$(BLUE)发布补丁版本: $$CURRENT_VERSION -> $$PATCH_VERSION$(RESET)"; \
-	./scripts/release.sh $$PATCH_VERSION patch
-
-.PHONY: release-minor
-release-minor: ## 发布次要版本 (0.1.0 -> 0.2.0)
-	@CURRENT_VERSION=$$(grep '"version"' package.json | head -1 | awk -F: '{ print $$2 }' | sed 's/[", ]//g'); \
-	MINOR_VERSION=$$(echo $$CURRENT_VERSION | awk -F. '{print $$1"."($$2+1)".0"}'); \
-	echo "$(BLUE)发布次要版本: $$CURRENT_VERSION -> $$MINOR_VERSION$(RESET)"; \
-	./scripts/release.sh $$MINOR_VERSION minor
-
-.PHONY: release-major
-release-major: ## 发布主要版本 (0.1.0 -> 1.0.0)
-	@CURRENT_VERSION=$$(grep '"version"' package.json | head -1 | awk -F: '{ print $$2 }' | sed 's/[", ]//g'); \
-	MAJOR_VERSION=$$(echo $$CURRENT_VERSION | awk -F. '{print ($$1+1)".0.0"}'); \
-	echo "$(BLUE)发布主要版本: $$CURRENT_VERSION -> $$MAJOR_VERSION$(RESET)"; \
-	./scripts/release.sh $$MAJOR_VERSION major
-
-.PHONY: package
-package: build-all ## 打包发布文件
-	@echo "$(BLUE)打包发布文件...$(RESET)"
-	mkdir -p releases/$(VERSION)
-	@echo "$(BLUE)查找并复制发布文件...$(RESET)"
-	-cp src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg releases/$(VERSION)/ 2>/dev/null || true
-	-cp src-tauri/target/x86_64-apple-darwin/release/bundle/dmg/*.dmg releases/$(VERSION)/ 2>/dev/null || true
-	-cp src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*-setup.exe releases/$(VERSION)/ 2>/dev/null || true
-	-cp src-tauri/target/x86_64-pc-windows-msvc/release/bundle/msi/*.msi releases/$(VERSION)/ 2>/dev/null || true
-	@echo "$(BLUE)发布文件列表:$(RESET)"
-	@ls -la releases/$(VERSION)/
-	@echo "$(GREEN)✅ 发布包已保存到 releases/$(VERSION)/$(RESET)"
+doctor:
+	@go version

@@ -17,7 +17,7 @@ type fakeHost struct {
 	shortcut    string
 	enabled     bool
 	shortcutErr error
-	openedURL   string
+	theme       string
 }
 
 func (f *fakeHost) IsDesktop() bool { return f.desktop }
@@ -27,10 +27,7 @@ func (f *fakeHost) Copy(text string) error {
 }
 func (f *fakeHost) HidePicker()              {}
 func (f *fakeHost) OpenDataDir(string) error { return nil }
-func (f *fakeHost) OpenURL(rawURL string) error {
-	f.openedURL = rawURL
-	return nil
-}
+func (f *fakeHost) ApplyTheme(theme string)  { f.theme = theme }
 func (f *fakeHost) ApplyShortcut(shortcut string, enabled bool) error {
 	if f.shortcutErr != nil {
 		return f.shortcutErr
@@ -94,12 +91,12 @@ func TestAPICRUDSearchCopyAndSecurityGuards(t *testing.T) {
 		t.Fatalf("expected chunked copy decode, got %d / copied=%q", copyRec.Code, host.copied)
 	}
 
-	badURL := httptest.NewRequest(http.MethodPost, "/api/open-url", bytes.NewBufferString(`{"url":"http:payload"}`))
-	badURL.Header.Set("Content-Type", "application/json")
-	badURLRec := httptest.NewRecorder()
-	h.ServeHTTP(badURLRec, badURL)
-	if badURLRec.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400 for opaque URL, got %d", badURLRec.Code)
+	themeReq := httptest.NewRequest(http.MethodPut, "/api/settings", bytes.NewBufferString(`{"shortcut":"CmdOrCtrl+Shift+P","shortcutEnabled":true,"theme":"light"}`))
+	themeReq.Header.Set("Content-Type", "application/json")
+	themeRec := httptest.NewRecorder()
+	h.ServeHTTP(themeRec, themeReq)
+	if themeRec.Code != http.StatusOK || host.theme != "light" {
+		t.Fatalf("expected theme callback, got %d / theme=%q", themeRec.Code, host.theme)
 	}
 
 	host.shortcutErr = errors.New("shortcut already taken")

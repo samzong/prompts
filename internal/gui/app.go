@@ -106,7 +106,7 @@ func (h *host) openMain() {
 	h.mu.Lock()
 	w := h.mainWin
 	if w == nil {
-		w = h.app.Window.NewWithOptions(application.WebviewWindowOptions{
+		opts := application.WebviewWindowOptions{
 			Name:            "main",
 			Title:           "Prompts",
 			URL:             "/",
@@ -115,7 +115,14 @@ func (h *host) openMain() {
 			MinWidth:        760,
 			MinHeight:       520,
 			InitialPosition: application.WindowCentered,
-		})
+			Mac: application.MacWindow{
+				TitleBar: application.MacTitleBarHiddenInset,
+			},
+		}
+		if bg, ok := themeBG(h.store.Settings().Theme); ok {
+			opts.BackgroundColour = bg
+		}
+		w = h.app.Window.NewWithOptions(opts)
 		w.RegisterHook(events.Common.WindowClosing, func(*application.WindowEvent) {
 			h.mu.Lock()
 			if h.mainWin == w {
@@ -143,7 +150,7 @@ func (h *host) ensurePicker() *application.WebviewWindow {
 	if h.picker != nil {
 		return h.picker
 	}
-	w := h.app.Window.NewWithOptions(application.WebviewWindowOptions{
+	opts := application.WebviewWindowOptions{
 		Name:            "picker",
 		Title:           "Quick Picker",
 		URL:             "/picker.html",
@@ -163,7 +170,11 @@ func (h *host) ensurePicker() *application.WebviewWindow {
 			CollectionBehavior: application.MacWindowCollectionBehaviorCanJoinAllSpaces |
 				application.MacWindowCollectionBehaviorFullScreenAuxiliary,
 		},
-	})
+	}
+	if bg, ok := themeBG(h.store.Settings().Theme); ok {
+		opts.BackgroundColour = bg
+	}
+	w := h.app.Window.NewWithOptions(opts)
 	w.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
 		e.Cancel()
 		w.Hide()
@@ -239,8 +250,36 @@ func (h *host) OpenDataDir(dir string) error {
 	}
 }
 
-func (h *host) OpenURL(rawURL string) error {
-	return h.app.Browser.OpenURL(rawURL)
+func (h *host) ApplyTheme(theme string) {
+	if !h.started.Load() {
+		return
+	}
+	bg, ok := themeBG(theme)
+	if !ok {
+		return
+	}
+	application.InvokeAsync(func() {
+		h.mu.Lock()
+		m, p := h.mainWin, h.picker
+		h.mu.Unlock()
+		if m != nil {
+			m.SetBackgroundColour(bg)
+		}
+		if p != nil {
+			p.SetBackgroundColour(bg)
+		}
+	})
+}
+
+func themeBG(theme string) (application.RGBA, bool) {
+	switch theme {
+	case "dark":
+		return application.NewRGB(23, 23, 27), true
+	case "light":
+		return application.NewRGB(244, 244, 246), true
+	default:
+		return application.RGBA{}, false
+	}
 }
 
 func (h *host) ApplyShortcut(shortcut string, enabled bool) error {

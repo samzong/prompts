@@ -225,8 +225,6 @@ func (h *host) notifyChanged() {
 	})
 }
 
-func (h *host) IsDesktop() bool { return true }
-
 func (h *host) ReadClipboard() string {
 	text, _ := h.app.Clipboard.Text()
 	return text
@@ -368,7 +366,7 @@ func (h *host) ApplyShortcut(shortcut string, enabled bool) error {
 	return nil
 }
 
-func (h *host) ApplyTheme(theme string) {
+func (h *host) ApplyTheme(theme store.Theme) {
 	if !h.started.Load() {
 		return
 	}
@@ -389,11 +387,11 @@ func (h *host) ApplyTheme(theme string) {
 	})
 }
 
-func themeBG(theme string) (application.RGBA, bool) {
+func themeBG(theme store.Theme) (application.RGBA, bool) {
 	switch theme {
-	case "dark":
+	case store.ThemeDark:
 		return application.NewRGB(23, 23, 27), true
-	case "light":
+	case store.ThemeLight:
 		return application.NewRGB(244, 244, 246), true
 	default:
 		return application.RGBA{}, false

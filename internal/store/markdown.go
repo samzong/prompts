@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -20,13 +21,21 @@ const (
 	maxScanFiles     = 5000
 )
 
+type fmMode uint8
+
+const (
+	fmNone fmMode = iota
+	fmTags
+	fmDescBlock
+	fmExtraBlock
+)
+
 type parsedDoc struct {
 	title       string
 	description string
 	tags        []string
 	extraFM     []string
 	body        string
-	hasFM       bool
 }
 
 func parseMarkdownFile(path, sourceRoot string, info fs.FileInfo, usage int) (Prompt, bool) {
@@ -92,42 +101,42 @@ func parseFrontmatter(raw string) parsedDoc {
 	}
 	header := rest[:end]
 	body := strings.TrimLeft(rest[end+sepLen:], "\n")
-	doc := parsedDoc{body: body, hasFM: true}
-	mode := ""
+	doc := parsedDoc{body: body}
+	mode := fmNone
 	var blockLines []string
 	flushBlock := func() {
-		if mode == "desc-block" && len(blockLines) > 0 {
+		if mode == fmDescBlock && len(blockLines) > 0 {
 			doc.description = strings.Join(blockLines, "\n")
 			blockLines = nil
 		}
-		mode = ""
+		mode = fmNone
 	}
 	for _, line := range strings.Split(header, "\n") {
-		if mode == "desc-block" {
+		if mode == fmDescBlock {
 			if strings.HasPrefix(line, " ") || strings.HasPrefix(line, "\t") {
 				blockLines = append(blockLines, strings.TrimSpace(line))
 				continue
 			}
 			flushBlock()
 		}
-		if mode == "extra-block" {
+		if mode == fmExtraBlock {
 			if strings.HasPrefix(line, " ") || strings.HasPrefix(line, "\t") || strings.TrimSpace(line) == "" {
 				doc.extraFM = append(doc.extraFM, line)
 				continue
 			}
-			mode = ""
+			mode = fmNone
 		}
 		trimmed := strings.TrimSpace(line)
 		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
 			continue
 		}
-		if mode == "tags" && strings.HasPrefix(trimmed, "- ") {
+		if mode == fmTags && strings.HasPrefix(trimmed, "- ") {
 			if val := unquoteYAML(strings.TrimSpace(trimmed[2:])); val != "" {
 				doc.tags = append(doc.tags, val)
 			}
 			continue
 		}
-		mode = ""
+		mode = fmNone
 		k, v, ok := strings.Cut(trimmed, ":")
 		if !ok {
 			doc.extraFM = append(doc.extraFM, line)
@@ -140,14 +149,14 @@ func parseFrontmatter(raw string) parsedDoc {
 			doc.title = unquoteYAML(val)
 		case "description":
 			if val == "|" || val == ">" || val == "|-" || val == ">-" {
-				mode = "desc-block"
+				mode = fmDescBlock
 				blockLines = nil
 			} else {
 				doc.description = unquoteYAML(val)
 			}
 		case "tags":
 			if val == "" {
-				mode = "tags"
+				mode = fmTags
 			} else if strings.HasPrefix(val, "[") && strings.HasSuffix(val, "]") {
 				for _, item := range splitYAMLInlineList(val[1 : len(val)-1]) {
 					if t := unquoteYAML(strings.TrimSpace(item)); t != "" {
@@ -160,7 +169,7 @@ func parseFrontmatter(raw string) parsedDoc {
 		default:
 			doc.extraFM = append(doc.extraFM, line)
 			if val == "" || val == "|" || val == ">" || val == "|-" || val == ">-" {
-				mode = "extra-block"
+				mode = fmExtraBlock
 			}
 		}
 	}
@@ -453,7 +462,7 @@ func sourceFingerprint(sources []string) string {
 	var entries []string
 	for _, root := range sources {
 		ok := walkSourceMarkdown(root, func(absPath string, fi fs.FileInfo) {
-			entries = append(entries, absPath+"|"+fi.ModTime().UTC().Format(time.RFC3339Nano)+"|"+hexSize(fi.Size()))
+			entries = append(entries, absPath+"|"+fi.ModTime().UTC().Format(time.RFC3339Nano)+"|"+strconv.FormatInt(fi.Size(), 10))
 		})
 		if !ok {
 			entries = append(entries, root+":missing")
@@ -462,20 +471,6 @@ func sourceFingerprint(sources []string) string {
 	slices.Sort(entries)
 	sum := sha256.Sum256([]byte(strings.Join(entries, "\n")))
 	return hex.EncodeToString(sum[:])
-}
-
-func hexSize(n int64) string {
-	var buf [20]byte
-	i := len(buf)
-	if n == 0 {
-		return "0"
-	}
-	for n > 0 {
-		i--
-		buf[i] = byte('0' + n%10)
-		n /= 10
-	}
-	return string(buf[i:])
 }
 
 func sourceDisplayNames(paths []string) map[string]string {
@@ -520,7 +515,7 @@ func uniqueMarkdownPath(root, folder, baseSlug string) (string, string, error) {
 		return candidate, slug, nil
 	}
 	for n := 2; n < 1000; n++ {
-		nextSlug := slug + "-" + hexSize(int64(n))
+		nextSlug := slug + "-" + strconv.Itoa(n)
 		candidate = filepath.Join(dir, nextSlug+".md")
 		if _, err := os.Lstat(candidate); errors.Is(err, os.ErrNotExist) {
 			return candidate, nextSlug, nil
@@ -558,32 +553,38 @@ func writeFileAtomic(path string, raw []byte) error {
 }
 
 func isDynamicVar(name string) bool {
-	switch strings.ToLower(strings.TrimSpace(name)) {
-	case "clipboard", "date":
-		return true
-	default:
-		return false
+	low := strings.ToLower(strings.TrimSpace(name))
+	return low == "clipboard" || low == "date"
+}
+
+func placeholderAt(content string, start int) (string, int, bool) {
+	if content[start] != '{' {
+		return "", 0, false
 	}
+	end := strings.IndexByte(content[start+1:], '}')
+	if end < 0 {
+		return "", -1, false
+	}
+	raw := content[start+1 : start+1+end]
+	if strings.ContainsAny(raw, "{\r\n") {
+		return "", 0, false
+	}
+	return strings.TrimSpace(raw), start + end + 1, true
 }
 
 func HasDynamicVar(content, target string) bool {
 	want := strings.ToLower(strings.TrimSpace(target))
 	for i := 0; i < len(content); i++ {
-		if content[i] != '{' {
-			continue
-		}
-		end := strings.IndexByte(content[i+1:], '}')
+		name, end, ok := placeholderAt(content, i)
 		if end < 0 {
 			break
 		}
-		raw := content[i+1 : i+1+end]
-		if strings.ContainsAny(raw, "{\r\n") {
-			continue
+		if ok {
+			if strings.ToLower(name) == want {
+				return true
+			}
+			i = end
 		}
-		if strings.ToLower(strings.TrimSpace(raw)) == want {
-			return true
-		}
-		i += end + 1
 	}
 	return false
 }
@@ -591,21 +592,16 @@ func HasDynamicVar(content, target string) bool {
 func ExtractVariables(content string) []string {
 	vars := []string{}
 	for i := 0; i < len(content); i++ {
-		if content[i] != '{' {
-			continue
-		}
-		end := strings.IndexByte(content[i+1:], '}')
+		name, end, ok := placeholderAt(content, i)
 		if end < 0 {
 			break
 		}
-		raw := content[i+1 : i+1+end]
-		if strings.ContainsAny(raw, "{\r\n") {
-			continue
+		if ok {
+			if name != "" && !isDynamicVar(name) && !slices.Contains(vars, name) {
+				vars = append(vars, name)
+			}
+			i = end
 		}
-		if name := strings.TrimSpace(raw); name != "" && !isDynamicVar(name) && !slices.Contains(vars, name) {
-			vars = append(vars, name)
-		}
-		i += end + 1
 	}
 	return vars
 }
@@ -614,29 +610,23 @@ func Render(content string, vars map[string]string) string {
 	var b strings.Builder
 	b.Grow(len(content))
 	for i := 0; i < len(content); i++ {
-		if content[i] == '{' {
-			if end := strings.IndexByte(content[i+1:], '}'); end >= 0 {
-				raw := content[i+1 : i+1+end]
-				if !strings.ContainsAny(raw, "{\r\n") {
-					key := strings.TrimSpace(raw)
-					if val, ok := vars[key]; ok && val != "" {
-						b.WriteString(val)
-						i += end + 1
-						continue
-					}
-					low := strings.ToLower(key)
-					if low == "clipboard" {
-						if val, ok := vars["clipboard"]; ok && val != "" {
-							b.WriteString(val)
-							i += end + 1
-							continue
-						}
-					} else if low == "date" {
-						b.WriteString(time.Now().Format("2006-01-02"))
-						i += end + 1
-						continue
-					}
+		if key, end, ok := placeholderAt(content, i); ok {
+			if val, exists := vars[key]; exists && val != "" {
+				b.WriteString(val)
+				i = end
+				continue
+			}
+			switch strings.ToLower(key) {
+			case "clipboard":
+				if val := vars["clipboard"]; val != "" {
+					b.WriteString(val)
+					i = end
+					continue
 				}
+			case "date":
+				b.WriteString(time.Now().Format("2006-01-02"))
+				i = end
+				continue
 			}
 		}
 		b.WriteByte(content[i])

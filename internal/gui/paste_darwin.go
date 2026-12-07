@@ -202,7 +202,7 @@ static void promptsPresentPicker(void *nsWindowPtr, double x, double y, double w
 		}
 		NSWindow *window = (__bridge NSWindow *)nsWindowPtr;
 		promptsConfigurePicker(nsWindowPtr);
-		[window setFrame:NSMakeRect(x, y, w, h) display:YES animate:NO];
+		promptsSetWindowFrame(nsWindowPtr, x, y, w, h);
 		[window orderFrontRegardless];
 		[window makeKeyWindow];
 		NSView *wv = promptsFindWebView(window.contentView);

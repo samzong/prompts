@@ -55,7 +55,7 @@ func TestMarkdownSourceRoundTripAndGitCleanUsage(t *testing.T) {
 		t.Fatal("UsePrompt must never modify the markdown file")
 	}
 
-	updated, err := s.UpdatePrompt(p.ID, Prompt{Title: "challenge", Content: "Updated pure markdown body"})
+	updated, err := s.UpdatePrompt(p.ID, PromptInput{Title: "challenge", Content: "Updated pure markdown body"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,25 +118,25 @@ func TestSearchRankingAndPathContainment(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	if _, err := s.CreatePrompt(Prompt{Title: "Notes", Content: "challenge snippet here"}); err != nil {
+	if _, err := s.CreatePrompt(PromptInput{Title: "Notes", Content: "challenge snippet here"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.CreatePrompt(Prompt{Title: "challenge", Content: "counter-evidence check", Tags: []string{"review"}}); err != nil {
+	if _, err := s.CreatePrompt(PromptInput{Title: "challenge", Content: "counter-evidence check", Tags: []string{"review"}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.CreatePrompt(Prompt{Title: "challenge-deep", Content: "extended", Tags: []string{"review"}}); err != nil {
+	if _, err := s.CreatePrompt(PromptInput{Title: "challenge-deep", Content: "extended", Tags: []string{"review"}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.CreatePrompt(Prompt{Title: "escape", Folder: "../../etc", Content: "bad"}); err == nil {
+	if _, err := s.CreatePrompt(PromptInput{Title: "escape", Folder: "../../etc", Content: "bad"}); err == nil {
 		t.Fatal("expected traversal error")
 	}
-	if _, err := s.CreatePrompt(Prompt{Title: "hidden", Folder: ".git", Content: "bad"}); err == nil {
+	if _, err := s.CreatePrompt(PromptInput{Title: "hidden", Folder: ".git", Content: "bad"}); err == nil {
 		t.Fatal("expected hidden folder rejection")
 	}
 	if _, err := s.AddSource("/"); err == nil {
 		t.Fatal("expected root source rejection")
 	}
-	if _, err := s.CreatePrompt(Prompt{Title: "huge", Content: strings.Repeat("a", maxMarkdownBytes+1)}); err == nil {
+	if _, err := s.CreatePrompt(PromptInput{Title: "huge", Content: strings.Repeat("a", maxMarkdownBytes+1)}); err == nil {
 		t.Fatal("expected size limit error")
 	}
 	if !HasDynamicVar(`{"clip": "{clipboard}"}`, "clipboard") {
@@ -160,7 +160,7 @@ func TestSearchRankingAndPathContainment(t *testing.T) {
 	if !ok || len(rich.Tags) != 2 || rich.Tags[0] != "a, b" {
 		t.Fatalf("unexpected parsed rich prompt: %+v", rich)
 	}
-	if _, err := s.UpdatePrompt(rich.ID, Prompt{Title: "Rich", Tags: rich.Tags, Content: "---\nUpdated body"}); err != nil {
+	if _, err := s.UpdatePrompt(rich.ID, PromptInput{Title: "Rich", Tags: rich.Tags, Content: "---\nUpdated body"}); err != nil {
 		t.Fatal(err)
 	}
 	savedRaw, _ := os.ReadFile(filepath.Join(realDir, "rich.md"))

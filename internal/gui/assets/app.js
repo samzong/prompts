@@ -67,22 +67,6 @@ function filteredPrompts() {
     .sort((a, b) => (b.usageCount || 0) - (a.usageCount || 0) || new Date(b.updatedAt) - new Date(a.updatedAt));
 }
 
-function promptPathDialog(title, placeholder, onSave) {
-  const dlg = $("#nameDialog"), input = $("#nameDialogInput");
-  $("#nameDialogTitle").textContent = title;
-  input.value = "";
-  input.placeholder = placeholder || "";
-  $("#nameForm").onsubmit = async (e) => {
-    e.preventDefault();
-    const v = input.value.trim();
-    if (!v) return;
-    dlg.close();
-    try { await onSave(v); await reload(); } catch (err) { toast(err.message, true); }
-  };
-  dlg.showModal();
-  input.focus();
-}
-
 function confirmDelete(title, message, onConfirm) {
   const dlg = $("#confirmDialog");
   $("#confirmTitle").textContent = title;
@@ -96,17 +80,11 @@ function confirmDelete(title, message, onConfirm) {
 }
 
 async function addSourceFolder() {
-  if (state.desktop) {
-    try {
-      const res = await api("POST", "/api/sources/pick");
-      if (res) { toast(`Mounted ${res.name}`); await reload(); }
-    } catch (err) { toast(err.message, true); }
-    return;
-  }
-  promptPathDialog("Add Prompt Folder", "~/.agents/commands", async (path) => {
-    const res = await api("POST", "/api/sources", { path });
-    toast(`Mounted ${res.name}`);
-  });
+  if (!state.desktop) return;
+  try {
+    const res = await api("POST", "/api/sources/pick");
+    if (res) { toast(`Mounted ${res.name}`); await reload(); }
+  } catch (err) { toast(err.message, true); }
 }
 
 function navRow(icName, label, count, active, onClick, actions) {
@@ -290,7 +268,6 @@ $("#btnBack").onclick = () => { state.view = "list"; render(); };
 $("#btnNewPrompt").onclick = () => { state.editingId = ""; state.view = "editor"; render(); };
 $("#btnSettings").onclick = () => { state.view = "settings"; render(); };
 $("#btnAddSource").onclick = addSourceFolder;
-$("#nameDialogCancel").onclick = () => $("#nameDialog").close();
 $("#confirmCancel").onclick = () => $("#confirmDialog").close();
 $("#searchInput").oninput = (e) => { state.query = e.target.value; render(); };
 

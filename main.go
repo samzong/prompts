@@ -213,7 +213,7 @@ func runAdd(args []string) error {
 	if *tags != "" {
 		tagSlice = strings.Split(*tags, ",")
 	}
-	p, err := st.CreatePrompt(store.Prompt{Title: *title, Content: *content, Description: *desc, Tags: tagSlice})
+	p, err := st.CreatePrompt(store.PromptInput{Title: *title, Content: *content, Description: *desc, Tags: tagSlice})
 	if err != nil {
 		return err
 	}

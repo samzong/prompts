@@ -2,7 +2,7 @@ VERSION := $(shell cat VERSION)
 LDFLAGS := -s -w -X main.version=$(VERSION)
 OVERLAY = F=$$(sh build/darwin/footprint-overlay.sh .overlay) || exit 1;
 INSTALL_DIR ?= /Applications
-CODESIGN_IDENTITY ?= -
+CODESIGN_IDENTITY ?= auto
 LAUNCH ?= 1
 
 ifeq ($(shell uname -s),Darwin)

@@ -9,6 +9,7 @@ package gui
 #import <Cocoa/Cocoa.h>
 #import <ApplicationServices/ApplicationServices.h>
 #import <stdatomic.h>
+#include <unistd.h>
 
 static _Atomic pid_t gPrevAppPID = 0;
 
@@ -56,33 +57,51 @@ static void promptsClearFrontApp(void) {
 	atomic_store(&gPrevAppPID, 0);
 }
 
-static int promptsRestoreFrontApp(void) {
+static pid_t promptsTakeFrontApp(void) {
+	pid_t target = atomic_exchange(&gPrevAppPID, 0);
+	if (target <= 0 || target == getpid()) {
+		return 0;
+	}
+	return target;
+}
+
+static int promptsActivateApp(pid_t target) {
 	@autoreleasepool {
-		pid_t target = atomic_exchange(&gPrevAppPID, 0);
-		pid_t selfPID = [[NSProcessInfo processInfo] processIdentifier];
-		if (target <= 0 || target == selfPID) {
+		if (target <= 0) {
 			return 0;
 		}
 		NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:target];
 		if (app == nil || app.terminated) {
 			return 0;
 		}
-		if (app.active) {
-			return 1;
+		if ([NSApp isActive]) {
+			if (@available(macOS 14.0, *)) {
+				[NSApp yieldActivationToApplication:app];
+				return [app activateWithOptions:0] ? 1 : 0;
+			}
+			#pragma clang diagnostic push
+			#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+			return [app activateWithOptions:NSApplicationActivateIgnoringOtherApps] ? 1 : 0;
+			#pragma clang diagnostic pop
 		}
 		if (@available(macOS 14.0, *)) {
-			[NSApp yieldActivationToApplication:app];
-			return [app activateWithOptions:0] ? 1 : 0;
+			if ([app activateWithOptions:0]) {
+				return 1;
+			}
+		} else {
+			#pragma clang diagnostic push
+			#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+			if ([app activateWithOptions:NSApplicationActivateIgnoringOtherApps]) {
+				return 1;
+			}
+			#pragma clang diagnostic pop
 		}
-		#pragma clang diagnostic push
-		#pragma clang diagnostic ignored "-Wdeprecated-declarations"
-		return [app activateWithOptions:NSApplicationActivateIgnoringOtherApps] ? 1 : 0;
-		#pragma clang diagnostic pop
+		return app.active ? 1 : 0;
 	}
 }
 
 static void promptsSendCmdV(void) {
-	CGEventSourceRef src = CGEventSourceCreate(kCGEventSourceStateHIDSystemState);
+	CGEventSourceRef src = CGEventSourceCreate(kCGEventSourceStatePrivate);
 	if (src == NULL) {
 		return;
 	}
@@ -90,12 +109,13 @@ static void promptsSendCmdV(void) {
 	CGEventRef up = CGEventCreateKeyboardEvent(src, (CGKeyCode)9, false);
 	if (down != NULL) {
 		CGEventSetFlags(down, kCGEventFlagMaskCommand);
-		CGEventPost(kCGHIDEventTap, down);
+		CGEventPost(kCGSessionEventTap, down);
 		CFRelease(down);
 	}
+	usleep(12000);
 	if (up != NULL) {
 		CGEventSetFlags(up, kCGEventFlagMaskCommand);
-		CGEventPost(kCGHIDEventTap, up);
+		CGEventPost(kCGSessionEventTap, up);
 		CFRelease(up);
 	}
 	CFRelease(src);
@@ -234,8 +254,12 @@ func clearFrontApp() {
 	C.promptsClearFrontApp()
 }
 
-func restoreFrontApp() bool {
-	return C.promptsRestoreFrontApp() != 0
+func takeFrontApp() int32 {
+	return int32(C.promptsTakeFrontApp())
+}
+
+func activateApp(pid int32) bool {
+	return C.promptsActivateApp(C.pid_t(pid)) != 0
 }
 
 func sendCmdV() {

@@ -67,3 +67,16 @@
 }
 .picker-hints { display: flex; align-items: center; gap: 12px; }
 .picker-hints span { display: inline-flex; align-items: center; gap: 4px; }
+.picker-ax-btn {
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--fg);
+  border-radius: 5px;
+  padding: 2px 7px;
+  font-size: 11px;
+  font-weight: 550;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+.picker-ax-btn:hover { background: var(--accent-soft); }

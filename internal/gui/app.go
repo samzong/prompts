@@ -22,9 +22,6 @@ import (
 	"github.com/samzong/prompts/internal/store"
 )
 
-//go:embed tray.png
-var trayIcon []byte
-
 //go:embed appicon.png
 var appIcon []byte
 
@@ -79,6 +76,16 @@ func Run(st *store.Store, version string) error {
 		e.Cancel()
 		h.showMain()
 	})
+	h.app.Event.OnApplicationEvent(events.Mac.ApplicationDidChangeScreenParameters, func(*application.ApplicationEvent) {
+		application.InvokeAsync(func() {
+			h.mu.Lock()
+			p := h.picker
+			h.mu.Unlock()
+			if p != nil && p.IsVisible() {
+				repositionPicker(p)
+			}
+		})
+	})
 	h.app.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) {
 		h.started.Store(true)
 		time.AfterFunc(600*time.Millisecond, func() {
@@ -89,22 +96,6 @@ func Run(st *store.Store, version string) error {
 	})
 
 	return h.app.Run()
-}
-
-func (h *host) setupTray() {
-	tray := h.app.SystemTray.New()
-	tray.SetIcon(trayIcon)
-	tray.SetTooltip("Prompts")
-
-	menu := h.app.NewMenu()
-	menu.Add("Quick Picker").OnClick(func(*application.Context) { h.togglePicker() })
-	menu.Add("Open Prompts").OnClick(func(*application.Context) { h.showMain() })
-	menu.Add("Open Config Folder").OnClick(func(*application.Context) { _ = h.OpenDataDir(h.store.Dir()) })
-	menu.AddSeparator()
-	menu.Add("Quit").OnClick(func(*application.Context) { h.app.Quit() })
-
-	tray.SetMenu(menu)
-	tray.OnClick(func() { h.togglePicker() })
 }
 
 func (h *host) openMain() {
@@ -159,10 +150,10 @@ func (h *host) ensurePicker() *application.WebviewWindow {
 		Name:            "picker",
 		Title:           "Quick Picker",
 		URL:             "/picker.html",
-		Width:           580,
-		Height:          400,
-		MinWidth:        440,
-		MinHeight:       220,
+		Width:           pickerDefaultWidth,
+		Height:          pickerDefaultHeight,
+		MinWidth:        pickerMinWidth,
+		MinHeight:       pickerMinHeight,
 		Frameless:       true,
 		AlwaysOnTop:     true,
 		Hidden:          true,
@@ -172,14 +163,22 @@ func (h *host) ensurePicker() *application.WebviewWindow {
 		Mac: application.MacWindow{
 			CornerRadius: 12,
 			WindowClass:  application.MacWindowClassPanel,
+			WindowLevel:  application.MacWindowLevelPopUpMenu,
+			PanelPreferences: application.MacPanelPreferences{
+				FloatingPanel: true,
+				NonActivating: true,
+			},
 			CollectionBehavior: application.MacWindowCollectionBehaviorCanJoinAllSpaces |
-				application.MacWindowCollectionBehaviorFullScreenAuxiliary,
+				application.MacWindowCollectionBehaviorFullScreenAuxiliary |
+				application.MacWindowCollectionBehaviorTransient |
+				application.MacWindowCollectionBehaviorIgnoresCycle,
 		},
 	}
 	if bg, ok := themeBG(h.store.Settings().Theme); ok {
 		opts.BackgroundColour = bg
 	}
 	w := h.app.Window.NewWithOptions(opts)
+	configurePicker(w)
 	w.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
 		e.Cancel()
 		clearFrontApp()
@@ -204,8 +203,7 @@ func (h *host) togglePicker() {
 			return
 		}
 		rememberFrontApp()
-		w.Show()
-		w.Focus()
+		presentPicker(w)
 		w.ExecJS("window.promptsPickerWake && window.promptsPickerWake()")
 	})
 }

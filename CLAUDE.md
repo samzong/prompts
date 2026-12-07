@@ -24,7 +24,7 @@ make dev     # Run the desktop application directly with go run .
 - `main.go`: parses CLI subcommands (`web`, `ls`, `search`, `copy`, `add`, `path`, `version`) and launches the desktop application when no subcommand is given.
 - `internal/store/store.go`: single source of truth for prompts, folders, tags, and configuration. It maintains an in-memory search index, writes `data.json` atomically, debounces usage count writes by 2 seconds, and migrates legacy `prompts-data/*.json` files on first run.
 - `internal/api/handler.go`: serves `/api/*` JSON endpoints and embedded static assets through one `http.Handler`, enforces same-origin checks on mutating API calls, and checks the latest GitHub release.
-- `internal/gui/app.go`: Wails v3 desktop host (`!nogui` build tag). It manages the system tray, global shortcut, single-instance handoff, pre-warmed Quick Picker window, and lightweight main window destruction on close.
+- `internal/gui/app.go`: Wails v3 desktop host (`!nogui` build tag). It manages the global shortcut, single-instance handoff, pre-warmed Quick Picker panel, non-macOS system tray, and lightweight main window destruction on close.
 - `internal/gui/assets/`: static `index.html`, `picker.html`, `app.css`, `app.js`, and `picker.js` embedded with `//go:embed`. No frontend build step or npm package is used.
 - `internal/autostart/`: writes the macOS LaunchAgent plist or Windows Registry Run entry.
 

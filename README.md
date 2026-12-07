@@ -8,14 +8,14 @@ Prompts uses Go, Wails v3, and plain HTML, CSS, and JavaScript with no frontend 
 
 - `internal/store`: holds all prompts, folders, tags, and configuration in memory, builds a lowercase search index, writes `data.json` atomically, and migrates legacy `prompts-data/*.json` files without deleting them.
 - `internal/api`: serves the JSON API and the embedded web assets through one `http.Handler`.
-- `internal/gui`: runs the system tray, global shortcut, Quick Picker overlay, and main window. Closing the main window destroys its webview so background memory stays low.
+- `internal/gui`: runs the global shortcut, Quick Picker overlay, main window, and (on non-macOS) system tray. Closing the main window destroys its webview so background memory stays low.
 - `internal/autostart`: configures login startup on macOS and Windows.
 
 ## Features
 
 - Main window: create, edit, filter, and delete prompts, folders, and tags.
 - Variable templates: detect `{variable}` placeholders automatically, fill values in the detail view, and copy raw or substituted text.
-- Quick Picker: press the global shortcut (`CmdOrCtrl+Shift+P` by default) or click the tray icon to search and copy a prompt with keyboard navigation.
+- Quick Picker: press the global shortcut (`CmdOrCtrl+Shift+P` by default) to search and copy or paste a prompt with keyboard navigation.
 - Local web mode: run `prompts web` to open the same interface in a browser on `127.0.0.1:17321`.
 - CLI mode: run `prompts ls`, `prompts search`, `prompts copy`, `prompts add`, and `prompts path` from a terminal.
 - Settings: switch Light, Dark, or System themes immediately, record a global shortcut, toggle login startup, open the data directory, and look up the latest GitHub release.

@@ -65,7 +65,6 @@ jobs:
           cache: true
       - run: make test
       - run: make app
-      - run: make cli
 
   build-artifacts:
     if: startsWith(github.ref, 'refs/tags/')
@@ -82,12 +81,6 @@ jobs:
           - os: windows-latest
             goarch: amd64
             name: windows-amd64
-          - os: ubuntu-latest
-            goarch: amd64
-            name: linux-cli-amd64
-          - os: ubuntu-latest
-            goarch: arm64
-            name: linux-cli-arm64
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -117,16 +110,6 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force out | Out-Null
           go build -tags production -trimpath -ldflags="-s -w -H windowsgui -X main.version=$env:VERSION" -o "out/Prompts_${env:VERSION}_windows_amd64.exe" .
-
-      - name: Build Linux CLI
-        if: runner.os == 'Linux'
-        env:
-          GOARCH: ${{ matrix.goarch }}
-          VERSION: ${{ needs.get-version.outputs.version }}
-        run: |
-          set -euo pipefail
-          mkdir -p out
-          CGO_ENABLED=0 GOOS=linux GOARCH="$GOARCH" go build -tags nogui -trimpath -ldflags="-s -w -X main.version=$VERSION" -o "out/prompts-cli_${VERSION}_linux_${GOARCH}" .
 
       - uses: actions/upload-artifact@v4
         with:

@@ -135,6 +135,22 @@ func TestAPICRUDSearchPasteAndSecurityGuards(t *testing.T) {
 	if setRec.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 on rejected shortcut, got %d", setRec.Code)
 	}
+	crossSite := httptest.NewRequest(http.MethodGet, "/api/state", nil)
+	crossSite.Header.Set("Sec-Fetch-Site", "cross-site")
+	crossRec := httptest.NewRecorder()
+	h.ServeHTTP(crossRec, crossSite)
+	if crossRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for Sec-Fetch-Site: cross-site, got %d", crossRec.Code)
+	}
+
+	textPlain := httptest.NewRequest(http.MethodPost, "/api/prompts", bytes.NewBufferString(`{"title":"x","content":"y"}`))
+	textPlain.Header.Set("Content-Type", "text/plain")
+	textRec := httptest.NewRecorder()
+	h.ServeHTTP(textRec, textPlain)
+	if textRec.Code != http.StatusUnsupportedMediaType {
+		t.Fatalf("expected 415 for text/plain POST, got %d", textRec.Code)
+	}
+
 	if st.Settings().Shortcut == "CmdOrCtrl+Shift+X" {
 		t.Fatal("failed shortcut update must not persist")
 	}
@@ -143,73 +159,4 @@ func TestAPICRUDSearchPasteAndSecurityGuards(t *testing.T) {
 func jsonString(s string) string {
 	b, _ := json.Marshal(s)
 	return string(b)
-}
-
-func TestWebModeBlocksNullOriginTextPlainCrossSiteAndDNSRebind(t *testing.T) {
-	st, err := store.Open(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.Close()
-	h := New(st, nil, nil, "0.2.0")
-
-	rebind := httptest.NewRequest(http.MethodGet, "http://rebind.attacker.example:17321/api/state", nil)
-	rebindRec := httptest.NewRecorder()
-	h.ServeHTTP(rebindRec, rebind)
-	if rebindRec.Code != http.StatusForbidden {
-		t.Fatalf("expected 403 for DNS rebinding Host, got %d", rebindRec.Code)
-	}
-
-	nullOrigin := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:17321/api/prompts", bytes.NewBufferString(`{"title":"x","content":"y"}`))
-	nullOrigin.Header.Set("Origin", "null")
-	nullOrigin.Header.Set("Content-Type", "application/json")
-	nullRec := httptest.NewRecorder()
-	h.ServeHTTP(nullRec, nullOrigin)
-	if nullRec.Code != http.StatusForbidden {
-		t.Fatalf("expected 403 for Origin: null in web mode, got %d", nullRec.Code)
-	}
-
-	crossSite := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:17321/api/state", nil)
-	crossSite.Header.Set("Sec-Fetch-Site", "cross-site")
-	crossRec := httptest.NewRecorder()
-	h.ServeHTTP(crossRec, crossSite)
-	if crossRec.Code != http.StatusForbidden {
-		t.Fatalf("expected 403 for Sec-Fetch-Site: cross-site, got %d", crossRec.Code)
-	}
-
-	textPlain := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:17321/api/prompts", bytes.NewBufferString(`{"title":"x","content":"y"}`))
-	textPlain.Header.Set("Content-Type", "text/plain")
-	textRec := httptest.NewRecorder()
-	h.ServeHTTP(textRec, textPlain)
-	if textRec.Code != http.StatusUnsupportedMediaType {
-		t.Fatalf("expected 415 for text/plain POST, got %d", textRec.Code)
-	}
-
-	crossPort := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:17321/api/prompts", bytes.NewBufferString(`{"title":"x","content":"y"}`))
-	crossPort.Header.Set("Origin", "http://127.0.0.1:9999")
-	crossPort.Header.Set("Content-Type", "application/json")
-	crossPortRec := httptest.NewRecorder()
-	h.ServeHTTP(crossPortRec, crossPort)
-	if crossPortRec.Code != http.StatusForbidden {
-		t.Fatalf("expected 403 for cross-port Origin in web mode, got %d", crossPortRec.Code)
-	}
-
-	webSrc := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:17321/api/sources", bytes.NewBufferString(`{"path":"/tmp"}`))
-	webSrc.Header.Set("Origin", "http://127.0.0.1:17321")
-	webSrc.Header.Set("Content-Type", "application/json")
-	webSrcRec := httptest.NewRecorder()
-	h.ServeHTTP(webSrcRec, webSrc)
-	if webSrcRec.Code != http.StatusNotImplemented {
-		t.Fatalf("expected 501 for POST /api/sources in web mode, got %d", webSrcRec.Code)
-	}
-
-	okReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:17321/api/prompts", bytes.NewBufferString(`{"title":"Local","content":"Body"}`))
-	okReq.Header.Set("Origin", "http://127.0.0.1:17321")
-	okReq.Header.Set("Sec-Fetch-Site", "same-origin")
-	okReq.Header.Set("Content-Type", "application/json")
-	okRec := httptest.NewRecorder()
-	h.ServeHTTP(okRec, okReq)
-	if okRec.Code != http.StatusCreated {
-		t.Fatalf("expected 201 for valid loopback POST, got %d: %s", okRec.Code, okRec.Body.String())
-	}
 }

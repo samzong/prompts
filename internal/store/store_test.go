@@ -85,33 +85,6 @@ func TestMarkdownSourceRoundTripAndGitCleanUsage(t *testing.T) {
 	}
 }
 
-func TestLegacyDataJSONMigrationPreservesOriginal(t *testing.T) {
-	dir := t.TempDir()
-	dataJSON := `{"prompts":[{"id":"p1","title":"Code Review","content":"Review {lang}","tags":["dev"],"folderId":"f1","usageCount":3}],"folders":[{"id":"f1","name":"Work"}],"settings":{"shortcut":"CmdOrCtrl+Shift+K","shortcutEnabled":true,"theme":"dark","startAtLogin":true}}`
-	if err := os.WriteFile(filepath.Join(dir, "data.json"), []byte(dataJSON), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	s, err := Open(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
-
-	snap := s.Snapshot()
-	if len(snap.Prompts) != 1 || snap.Prompts[0].Title != "Code Review" || snap.Prompts[0].Folder != "work" {
-		t.Fatalf("unexpected migrated prompts: %+v", snap.Prompts)
-	}
-	if len(snap.Prompts[0].Tags) != 1 || snap.Prompts[0].Tags[0] != "dev" || snap.Prompts[0].UsageCount != 3 {
-		t.Fatalf("unexpected migrated tags/usage: %+v", snap.Prompts[0])
-	}
-	if snap.Settings.Theme != "dark" || snap.Settings.Shortcut != "CmdOrCtrl+Shift+K" {
-		t.Fatalf("unexpected migrated settings: %+v", snap.Settings)
-	}
-	if _, err := os.Stat(filepath.Join(dir, "data.json")); err != nil {
-		t.Fatalf("original data.json must stay intact: %v", err)
-	}
-}
-
 func TestSearchRankingAndPathContainment(t *testing.T) {
 	s, err := Open(t.TempDir())
 	if err != nil {

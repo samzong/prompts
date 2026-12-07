@@ -10,7 +10,7 @@ ifeq ($(shell uname -s),Darwin)
   export CGO_LDFLAGS := -mmacosx-version-min=13.0
 endif
 
-.PHONY: build cli dev app install test bench clean doctor
+.PHONY: build dev app install test bench clean doctor
 
 build:
 ifeq ($(shell uname -s),Darwin)
@@ -18,9 +18,6 @@ ifeq ($(shell uname -s),Darwin)
 else
 	@go build -tags production -trimpath -ldflags="$(LDFLAGS)" -o dist/prompts .
 endif
-
-cli:
-	@CGO_ENABLED=0 go build -tags nogui -trimpath -ldflags="$(LDFLAGS)" -o dist/prompts-cli .
 
 dev:
 	@go run .
@@ -45,9 +42,7 @@ install: app
 
 test:
 	@go vet ./...
-	@go vet -tags nogui ./...
 	@go test -race ./...
-	@go test -race -tags nogui ./...
 
 bench:
 	@go test -bench=. -benchmem ./internal/store/...

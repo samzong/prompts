@@ -122,11 +122,14 @@ func (h *host) openMain() {
 		w = h.app.Window.NewWithOptions(opts)
 		w.RegisterHook(events.Common.WindowClosing, func(*application.WindowEvent) {
 			h.mu.Lock()
-			if h.mainWin == w {
+			wasMain := h.mainWin == w
+			if wasMain {
 				h.mainWin = nil
 			}
 			h.mu.Unlock()
-			hideDockOnMainClose(w)
+			if wasMain {
+				hideDockOnMainClose(w)
+			}
 		})
 		h.mainWin = w
 	}

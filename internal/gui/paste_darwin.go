@@ -344,9 +344,8 @@ func hideDockOnMainClose(w *application.WebviewWindow) {
 	if w == nil {
 		return
 	}
-	ptr := w.NativeWindow()
 	application.InvokeSync(func() {
-		C.promptsHideFromDockOnClose(ptr)
+		C.promptsHideFromDockOnClose(w.NativeWindow())
 	})
 }
 

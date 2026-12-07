@@ -106,6 +106,9 @@ func parseFrontmatter(raw string) parsedDoc {
 	var blockLines []string
 	flushBlock := func() {
 		if mode == fmDescBlock && len(blockLines) > 0 {
+			for len(blockLines) > 0 && blockLines[len(blockLines)-1] == "" {
+				blockLines = blockLines[:len(blockLines)-1]
+			}
 			doc.description = strings.Join(blockLines, "\n")
 			blockLines = nil
 		}
@@ -113,6 +116,10 @@ func parseFrontmatter(raw string) parsedDoc {
 	}
 	for _, line := range strings.Split(header, "\n") {
 		if mode == fmDescBlock {
+			if strings.TrimSpace(line) == "" {
+				blockLines = append(blockLines, "")
+				continue
+			}
 			if strings.HasPrefix(line, " ") || strings.HasPrefix(line, "\t") {
 				blockLines = append(blockLines, strings.TrimSpace(line))
 				continue
@@ -359,27 +366,51 @@ func isBundlePath(p string) bool {
 }
 
 func isBlockedSourceDir(abs string) bool {
-	clean := filepath.Clean(abs)
+	if isBlockedCleanDir(filepath.Clean(abs)) {
+		return true
+	}
+	if real, err := filepath.EvalSymlinks(abs); err == nil {
+		if isBlockedCleanDir(filepath.Clean(real)) {
+			return true
+		}
+	}
+	return false
+}
+
+func normPathCase(p string) string {
+	if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
+		return strings.ToLower(p)
+	}
+	return p
+}
+
+func isBlockedCleanDir(clean string) bool {
 	if isBundlePath(clean) {
 		return true
 	}
 	if filepath.Dir(clean) == clean {
 		return true
 	}
+	cmp := normPathCase(clean)
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		h := filepath.Clean(home)
-		if clean == h {
+		h := normPathCase(filepath.Clean(home))
+		if cmp == h {
 			return true
 		}
 		for _, sens := range []string{".ssh", ".gnupg", ".aws", ".kube"} {
-			if clean == filepath.Join(h, sens) || withinDir(filepath.Join(h, sens), clean) {
+			sdir := normPathCase(filepath.Join(filepath.Clean(home), sens))
+			if cmp == sdir || withinDir(sdir, cmp) {
 				return true
 			}
 		}
 	}
 	if runtime.GOOS == "darwin" || runtime.GOOS == "linux" {
-		for _, sys := range []string{"/etc", "/System", "/Library", "/usr", "/var", "/bin", "/sbin", "/dev", "/proc", "/sys"} {
-			if clean == sys {
+		if cmp == "/var" || cmp == "/private/var" {
+			return true
+		}
+		for _, sys := range []string{"/etc", "/private/etc", "/System", "/Library", "/usr", "/bin", "/sbin", "/dev", "/proc", "/sys"} {
+			sc := normPathCase(sys)
+			if cmp == sc || withinDir(sc, cmp) {
 				return true
 			}
 		}

@@ -12,6 +12,8 @@ import (
 	"time"
 )
 
+var ErrClosed = errors.New("store is closed")
+
 type Theme string
 
 const (
@@ -102,6 +104,7 @@ type Store struct {
 	index       []indexedPrompt
 	fingerprint string
 	dirtyUsage  bool
+	closed      bool
 	timer       *time.Timer
 	onChange    func()
 	stopCh      chan struct{}
@@ -160,12 +163,25 @@ func Open(dir string) (*Store, error) {
 		if s.usage == nil {
 			s.usage = map[string]int{}
 		}
+		for k, v := range s.usage {
+			if v <= 0 {
+				delete(s.usage, k)
+			}
+		}
 	}
 	if raw, err := os.ReadFile(s.configPath); err == nil {
 		if err := json.Unmarshal(raw, &s.settings); err != nil {
-			return nil, err
+			if berr := writeFileAtomic(s.configPath+".corrupt", raw); berr != nil {
+				return nil, berr
+			}
+			s.settings = DefaultSettings()
+			s.bootstrapFirstRun(isolated)
+			if err := s.saveConfigLocked(); err != nil {
+				return nil, err
+			}
+		} else {
+			s.settings = normalizedSettings(s.settings)
 		}
-		s.normalizeSettings()
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	} else {
@@ -194,7 +210,7 @@ func (s *Store) bootstrapFirstRun(isolated bool) {
 		_ = os.MkdirAll(def, 0o755)
 		s.settings.Sources = []string{def}
 	}
-	s.normalizeSettings()
+	s.settings = normalizedSettings(s.settings)
 }
 
 func (s *Store) watchLoop() {
@@ -215,7 +231,7 @@ func (s *Store) watchLoop() {
 				continue
 			}
 			s.mu.Lock()
-			if !slices.Equal(srcs, s.settings.Sources) {
+			if s.closed || !slices.Equal(srcs, s.settings.Sources) || s.fingerprint != prevFP {
 				s.mu.Unlock()
 				continue
 			}
@@ -223,9 +239,7 @@ func (s *Store) watchLoop() {
 			s.fingerprint = nextFP
 			cb := s.onChange
 			s.mu.Unlock()
-			if cb != nil {
-				go cb()
-			}
+			notify(cb)
 		}
 	}
 }
@@ -243,6 +257,7 @@ func (s *Store) Close() error {
 	<-s.watchDone
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.closed = true
 	if s.timer != nil {
 		s.timer.Stop()
 		s.timer = nil
@@ -403,13 +418,20 @@ func (s *Store) AddSource(rawPath string) (Source, error) {
 		return Source{}, errors.New("path is not a folder")
 	}
 	s.mu.Lock()
-	if !slices.Contains(s.settings.Sources, abs) {
-		s.settings.Sources = append(s.settings.Sources, abs)
+	if s.closed {
+		s.mu.Unlock()
+		return Source{}, ErrClosed
 	}
-	if err := s.saveConfigLocked(); err != nil {
+	next := s.cloneSettingsLocked()
+	if !slices.Contains(next.Sources, abs) {
+		next.Sources = append(next.Sources, abs)
+	}
+	next = normalizedSettings(next)
+	if err := writeJSONAtomic(s.configPath, next); err != nil {
 		s.mu.Unlock()
 		return Source{}, err
 	}
+	s.settings = next
 	cb := s.refreshLocked()
 	var found Source
 	for _, src := range s.sources {
@@ -429,19 +451,25 @@ func (s *Store) RemoveSource(rawPath string) error {
 		return err
 	}
 	s.mu.Lock()
-	idx := slices.Index(s.settings.Sources, abs)
+	if s.closed {
+		s.mu.Unlock()
+		return ErrClosed
+	}
+	next := s.cloneSettingsLocked()
+	idx := slices.Index(next.Sources, abs)
 	if idx < 0 {
-		idx = slices.Index(s.settings.Sources, strings.TrimSpace(rawPath))
+		idx = slices.Index(next.Sources, strings.TrimSpace(rawPath))
 	}
 	if idx < 0 {
 		s.mu.Unlock()
 		return os.ErrNotExist
 	}
-	s.settings.Sources = slices.Delete(s.settings.Sources, idx, idx+1)
-	if err := s.saveConfigLocked(); err != nil {
+	next.Sources = slices.Delete(next.Sources, idx, idx+1)
+	if err := writeJSONAtomic(s.configPath, next); err != nil {
 		s.mu.Unlock()
 		return err
 	}
+	s.settings = next
 	cb := s.refreshLocked()
 	s.mu.Unlock()
 	notify(cb)
@@ -455,7 +483,13 @@ func (s *Store) CreatePrompt(in PromptInput) (Prompt, error) {
 		return Prompt{}, errors.New("title and content are required")
 	}
 	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return Prompt{}, ErrClosed
+	}
 	sourceRoot := strings.TrimSpace(in.Source)
+	useDefault := false
+	autoMount := false
 	if sourceRoot == "" {
 		for _, src := range s.sources {
 			if src.Valid {
@@ -464,16 +498,9 @@ func (s *Store) CreatePrompt(in PromptInput) (Prompt, error) {
 			}
 		}
 		if sourceRoot == "" {
-			def := filepath.Join(s.dir, "prompts")
-			if err := os.MkdirAll(def, 0o755); err != nil {
-				s.mu.Unlock()
-				return Prompt{}, err
-			}
-			if !slices.Contains(s.settings.Sources, def) {
-				s.settings.Sources = append(s.settings.Sources, def)
-				_ = s.saveConfigLocked()
-			}
-			sourceRoot = def
+			sourceRoot = filepath.Join(s.dir, "prompts")
+			useDefault = true
+			autoMount = !slices.Contains(s.settings.Sources, sourceRoot)
 		}
 	} else if !slices.Contains(s.settings.Sources, sourceRoot) {
 		s.mu.Unlock()
@@ -488,18 +515,42 @@ func (s *Store) CreatePrompt(in PromptInput) (Prompt, error) {
 		s.mu.Unlock()
 		return Prompt{}, err
 	}
-	if !safeTarget(sourceRoot, filePath) {
-		s.mu.Unlock()
-		return Prompt{}, errors.New("invalid target path")
-	}
 	raw := formatMarkdownFile(slug, in.Title, in.Description, in.Tags, in.Content, nil)
 	if len(raw) > maxMarkdownBytes {
 		s.mu.Unlock()
 		return Prompt{}, errors.New("prompt exceeds 256 KiB limit")
 	}
+	if useDefault {
+		if err := os.MkdirAll(sourceRoot, 0o755); err != nil {
+			s.mu.Unlock()
+			return Prompt{}, err
+		}
+	}
+	var nextCfg Settings
+	if autoMount {
+		nextCfg = s.cloneSettingsLocked()
+		nextCfg.Sources = append(nextCfg.Sources, sourceRoot)
+		nextCfg = normalizedSettings(nextCfg)
+	}
+	if !safeTarget(sourceRoot, filePath) {
+		s.mu.Unlock()
+		return Prompt{}, errors.New("invalid target path")
+	}
+	if autoMount {
+		if err := writeJSONAtomic(s.configPath, nextCfg); err != nil {
+			s.mu.Unlock()
+			return Prompt{}, err
+		}
+	}
 	if err := writeFileAtomic(filePath, raw); err != nil {
+		if autoMount {
+			_ = s.saveConfigLocked()
+		}
 		s.mu.Unlock()
 		return Prompt{}, err
+	}
+	if autoMount {
+		s.settings = nextCfg
 	}
 	cb := s.refreshLocked()
 	created := s.findPromptLocked(promptID(filePath))
@@ -515,6 +566,10 @@ func (s *Store) UpdatePrompt(id string, in PromptInput) (Prompt, error) {
 		return Prompt{}, errors.New("title and content are required")
 	}
 	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return Prompt{}, ErrClosed
+	}
 	idx := slices.IndexFunc(s.prompts, func(p Prompt) bool { return p.ID == id })
 	if idx < 0 {
 		s.mu.Unlock()
@@ -574,6 +629,10 @@ func (s *Store) UpdatePrompt(id string, in PromptInput) (Prompt, error) {
 
 func (s *Store) DeletePrompt(id string) error {
 	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return ErrClosed
+	}
 	idx := slices.IndexFunc(s.prompts, func(p Prompt) bool { return p.ID == id })
 	if idx < 0 {
 		s.mu.Unlock()
@@ -598,6 +657,10 @@ func (s *Store) DeletePrompt(id string) error {
 
 func (s *Store) UsePrompt(id string, vars map[string]string) (string, error) {
 	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return "", ErrClosed
+	}
 	idx := slices.IndexFunc(s.prompts, func(p Prompt) bool { return p.ID == id })
 	if idx < 0 {
 		s.mu.Unlock()
@@ -612,7 +675,7 @@ func (s *Store) UsePrompt(id string, vars map[string]string) (string, error) {
 	} else {
 		s.timer = time.AfterFunc(2*time.Second, func() {
 			s.mu.Lock()
-			if s.dirtyUsage {
+			if !s.closed && s.dirtyUsage {
 				s.dirtyUsage = false
 				_ = s.saveUsageLocked()
 			}
@@ -627,7 +690,11 @@ func (s *Store) UsePrompt(id string, vars map[string]string) (string, error) {
 
 func (s *Store) UpdateSettings(in Preferences) (Settings, error) {
 	s.mu.Lock()
-	next := s.settings
+	if s.closed {
+		s.mu.Unlock()
+		return Settings{}, ErrClosed
+	}
+	next := s.cloneSettingsLocked()
 	next.Shortcut = NormalizeShortcut(in.Shortcut)
 	next.ShortcutEnabled = in.ShortcutEnabled
 	next.AutoPaste = in.AutoPaste
@@ -635,12 +702,12 @@ func (s *Store) UpdateSettings(in Preferences) (Settings, error) {
 	if in.Theme.valid() {
 		next.Theme = in.Theme
 	}
-	s.settings = next
-	s.normalizeSettings()
-	if err := s.saveConfigLocked(); err != nil {
+	next = normalizedSettings(next)
+	if err := writeJSONAtomic(s.configPath, next); err != nil {
 		s.mu.Unlock()
 		return Settings{}, err
 	}
+	s.settings = next
 	saved := s.cloneSettingsLocked()
 	cb := s.onChange
 	s.mu.Unlock()
@@ -648,22 +715,23 @@ func (s *Store) UpdateSettings(in Preferences) (Settings, error) {
 	return saved, nil
 }
 
-func (s *Store) normalizeSettings() {
-	if !s.settings.Theme.valid() {
-		s.settings.Theme = ThemeSystem
+func normalizedSettings(in Settings) Settings {
+	if !in.Theme.valid() {
+		in.Theme = ThemeSystem
 	}
-	if s.settings.Shortcut == "" && s.settings.ShortcutEnabled {
-		s.settings.Shortcut = DefaultSettings().Shortcut
+	if in.Shortcut == "" && in.ShortcutEnabled {
+		in.Shortcut = DefaultSettings().Shortcut
 	} else {
-		s.settings.Shortcut = NormalizeShortcut(s.settings.Shortcut)
+		in.Shortcut = NormalizeShortcut(in.Shortcut)
 	}
-	clean := make([]string, 0, len(s.settings.Sources))
-	for _, raw := range s.settings.Sources {
-		if abs, err := expandSourcePath(raw); err == nil && !slices.Contains(clean, abs) {
+	clean := make([]string, 0, len(in.Sources))
+	for _, raw := range in.Sources {
+		if abs, err := expandSourcePath(raw); err == nil && !isBlockedSourceDir(abs) && !slices.Contains(clean, abs) {
 			clean = append(clean, abs)
 		}
 	}
-	s.settings.Sources = clean
+	in.Sources = clean
+	return in
 }
 
 func (s *Store) rescanLocked() {

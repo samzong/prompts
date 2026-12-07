@@ -28,7 +28,7 @@ type host struct {
 	store    *store.Store
 	mu       sync.Mutex
 	pasteMu  sync.Mutex
-	pasteSeq atomic.Uint64
+	clip     clipboardGuard
 	mainWin  *application.WebviewWindow
 	picker   *application.WebviewWindow
 	shortcut string
@@ -236,6 +236,9 @@ func (h *host) ReadClipboard() string {
 }
 
 func (h *host) Copy(text string) error {
+	h.pasteMu.Lock()
+	defer h.pasteMu.Unlock()
+	h.clip.invalidate()
 	if !h.app.Clipboard.SetText(text) {
 		return errors.New("clipboard copy failed")
 	}
@@ -245,14 +248,16 @@ func (h *host) Copy(text string) error {
 func (h *host) Paste(text string) (bool, bool, error) {
 	h.pasteMu.Lock()
 	defer h.pasteMu.Unlock()
-	seq := h.pasteSeq.Add(1)
 	prevClip, hadPrev := h.app.Clipboard.Text()
+	seq := h.clip.begin(prevClip, hadPrev, text)
 	if !h.app.Clipboard.SetText(text) {
+		h.clip.cancel(seq)
 		return false, false, errors.New("clipboard copy failed")
 	}
 	canPaste := runtime.GOOS == "darwin" && axTrusted(false)
 	needsAX := runtime.GOOS == "darwin" && !canPaste
 	if !h.started.Load() {
+		h.clip.cancel(seq)
 		return false, needsAX, nil
 	}
 	restoredCh := make(chan bool, 1)
@@ -264,23 +269,22 @@ func (h *host) Paste(text string) (bool, bool, error) {
 	})
 	restored := <-restoredCh
 	if !canPaste || !restored {
+		h.clip.cancel(seq)
 		return false, needsAX, nil
 	}
 	go func() {
 		time.Sleep(120 * time.Millisecond)
-		if h.pasteSeq.Load() != seq {
+		if !h.clip.isCurrent(seq) {
 			return
 		}
 		sendCmdV()
-		if hadPrev && prevClip != text {
-			time.Sleep(450 * time.Millisecond)
-			if h.pasteSeq.Load() != seq {
-				return
-			}
-			if cur, ok := h.app.Clipboard.Text(); ok && cur == text {
-				h.app.Clipboard.SetText(prevClip)
-			}
+		time.Sleep(450 * time.Millisecond)
+		h.pasteMu.Lock()
+		cur, ok := h.app.Clipboard.Text()
+		if saved, restore := h.clip.takeRestore(seq, cur, ok, text); restore {
+			h.app.Clipboard.SetText(saved)
 		}
+		h.pasteMu.Unlock()
 	}()
 	return true, false, nil
 }

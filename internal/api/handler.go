@@ -259,7 +259,8 @@ func (s *Server) updateSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if in.StartAtLogin != prev.StartAtLogin {
+	autostartChanged := in.StartAtLogin != prev.StartAtLogin
+	if autostartChanged {
 		if err := autostart.Set(in.StartAtLogin); err != nil {
 			if shortcutChanged {
 				_ = s.host.ApplyShortcut(prev.Shortcut, prev.ShortcutEnabled)
@@ -270,6 +271,12 @@ func (s *Server) updateSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	saved, err := s.store.UpdateSettings(in)
 	if err != nil {
+		if autostartChanged {
+			_ = autostart.Set(prev.StartAtLogin)
+		}
+		if shortcutChanged {
+			_ = s.host.ApplyShortcut(prev.Shortcut, prev.ShortcutEnabled)
+		}
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}

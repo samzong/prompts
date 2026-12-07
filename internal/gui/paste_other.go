@@ -30,7 +30,8 @@ func (h *host) setupTray() {
 func axTrusted(bool) bool                       { return false }
 func rememberFrontApp()                         {}
 func clearFrontApp()                            {}
-func restoreFrontApp() bool                     { return false }
+func takeFrontApp() int32                         { return 0 }
+func activateApp(int32) bool                      { return false }
 func sendCmdV()                                 {}
 func configurePicker(*application.WebviewWindow)  {}
 func repositionPicker(w *application.WebviewWindow) {

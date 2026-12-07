@@ -1,6 +1,6 @@
 const input = $("#q"), list = $("#list"), countEl = $("#count"), fillView = $("#fillView"), fillTitle = $("#fillTitle"), pickerBack = $("#pickerBack"), pickerIcon = $("#pickerIcon"), hintsEl = $("#pickerHints");
 let items = [], active = 0, timer = null, seq = 0, fillPrompt = null, fillVars = Object.create(null);
-let runtime = { autoPaste: false, axTrusted: false };
+let runtime = { platform: "", autoPaste: false, axTrusted: false };
 
 pickerIcon.replaceChildren(icon("search", 16));
 pickerBack.replaceChildren(icon("back", 15));
@@ -9,20 +9,35 @@ function canAutoPaste() {
   return runtime.autoPaste && runtime.axTrusted;
 }
 
+function needsAXPrompt() {
+  return runtime.platform === "darwin" && runtime.autoPaste && !runtime.axTrusted;
+}
+
 function renderHints() {
   const primaryAction = canAutoPaste() ? "Paste" : "Copy";
+  const axBtn = needsAXPrompt() && btn("Enable Auto-Paste", "picker-ax-btn", async (e) => {
+    e.stopPropagation();
+    try {
+      const res = await api("POST", "/api/accessibility/prompt");
+      runtime.axTrusted = !!res.trusted;
+      if (!runtime.axTrusted) toast("Enable Prompts in System Settings → Accessibility");
+      renderHints();
+    } catch {}
+  }, { tabindex: -1, onmousedown: (e) => e.preventDefault() });
   const nodes = fillPrompt
     ? [
         el("span", null, el("kbd", null, "Tab"), " Next"),
         el("span", null, el("kbd", null, "↵"), ` ${primaryAction}`),
         canAutoPaste() && el("span", null, el("kbd", null, IS_MAC ? "⌘↵" : "Ctrl↵"), " Copy"),
         el("span", null, el("kbd", null, "Esc"), " Back"),
+        axBtn,
       ]
     : [
         el("span", null, el("kbd", null, "↑"), el("kbd", null, "↓"), " Navigate"),
         el("span", null, el("kbd", null, "↵"), ` ${primaryAction}`),
         canAutoPaste() && el("span", null, el("kbd", null, IS_MAC ? "⌘↵" : "Ctrl↵"), " Copy"),
         el("span", null, el("kbd", null, "Esc"), " Close"),
+        axBtn,
       ];
   hintsEl.replaceChildren(...nodes.filter(Boolean));
 }
@@ -179,6 +194,7 @@ async function queryNow() {
 async function syncState() {
   try {
     const data = await api("GET", "/api/state");
+    runtime.platform = data.platform || "";
     runtime.autoPaste = !!data.settings?.autoPaste;
     runtime.axTrusted = !!data.accessibilityTrusted;
     if (data?.settings?.theme) applyTheme(data.settings.theme);

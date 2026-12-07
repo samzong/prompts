@@ -189,6 +189,14 @@ func (h *host) ensurePicker() *application.WebviewWindow {
 	return w
 }
 
+func hideAndRestorePicker(p *application.WebviewWindow) bool {
+	target := takeFrontApp()
+	if p != nil {
+		p.Hide()
+	}
+	return activateApp(target)
+}
+
 func (h *host) togglePicker() {
 	if !h.started.Load() {
 		return
@@ -196,8 +204,7 @@ func (h *host) togglePicker() {
 	application.InvokeAsync(func() {
 		w := h.ensurePicker()
 		if w.IsVisible() {
-			restoreFrontApp()
-			w.Hide()
+			hideAndRestorePicker(w)
 			return
 		}
 		rememberFrontApp()
@@ -250,27 +257,23 @@ func (h *host) Paste(text string) (bool, bool, error) {
 	}
 	restoredCh := make(chan bool, 1)
 	application.InvokeAsync(func() {
-		restored := restoreFrontApp()
 		h.mu.Lock()
 		p := h.picker
 		h.mu.Unlock()
-		if p != nil {
-			p.Hide()
-		}
-		restoredCh <- restored
+		restoredCh <- hideAndRestorePicker(p)
 	})
 	restored := <-restoredCh
 	if !canPaste || !restored {
 		return false, needsAX, nil
 	}
 	go func() {
-		time.Sleep(110 * time.Millisecond)
+		time.Sleep(120 * time.Millisecond)
 		if h.pasteSeq.Load() != seq {
 			return
 		}
 		sendCmdV()
 		if hadPrev && prevClip != text {
-			time.Sleep(350 * time.Millisecond)
+			time.Sleep(450 * time.Millisecond)
 			if h.pasteSeq.Load() != seq {
 				return
 			}
@@ -287,13 +290,10 @@ func (h *host) HidePicker() {
 		return
 	}
 	application.InvokeAsync(func() {
-		restoreFrontApp()
 		h.mu.Lock()
 		p := h.picker
 		h.mu.Unlock()
-		if p != nil {
-			p.Hide()
-		}
+		hideAndRestorePicker(p)
 	})
 }
 

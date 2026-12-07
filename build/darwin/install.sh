@@ -8,8 +8,21 @@ fi
 
 src_app="${1:-dist/Prompts.app}"
 install_dir="${2:-/Applications}"
-identity="${3:--}"
+identity="${3:-auto}"
 launch="${4:-1}"
+
+if [ "$identity" = "auto" ]; then
+	found=$(security find-identity -v -p codesigning 2>/dev/null | awk '
+		/"Developer ID Application:/ { print $2; found = 1; exit }
+		/"Apple Development:/ && !dev { dev = $2 }
+		END { if (!found && dev) print dev }
+	' || true)
+	if [ -n "$found" ]; then
+		identity="$found"
+	else
+		identity="-"
+	fi
+fi
 
 if [ ! -d "$src_app" ]; then
 	echo "install.sh: source bundle not found: $src_app" >&2
@@ -87,4 +100,4 @@ if [ "$launch" = "1" ]; then
 	open -a "$target"
 fi
 
-echo "Installed $target"
+echo "Installed $target (codesign: $identity)"

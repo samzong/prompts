@@ -28,6 +28,7 @@ Run these commands from the repository root.
 make dev     # Run the desktop app in development mode
 make build   # Build dist/prompts for the current platform
 make app     # Build dist/Prompts.app on macOS
+make install # Build, sign, replace /Applications/Prompts.app, and relaunch on macOS
 make cli     # Build dist/prompts-cli with CGO_ENABLED=0 and -tags nogui
 make test    # Run go vet and go test with -race for GUI and nogui builds
 make bench   # Run store search and usage benchmarks

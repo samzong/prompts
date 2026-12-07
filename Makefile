@@ -1,13 +1,16 @@
 VERSION := $(shell cat VERSION)
 LDFLAGS := -s -w -X main.version=$(VERSION)
 OVERLAY = F=$$(sh build/darwin/footprint-overlay.sh .overlay) || exit 1;
+INSTALL_DIR ?= /Applications
+CODESIGN_IDENTITY ?= -
+LAUNCH ?= 1
 
 ifeq ($(shell uname -s),Darwin)
   export CGO_CFLAGS := -mmacosx-version-min=13.0
   export CGO_LDFLAGS := -mmacosx-version-min=13.0
 endif
 
-.PHONY: build cli dev app test bench clean doctor
+.PHONY: build cli dev app install test bench clean doctor
 
 build:
 ifeq ($(shell uname -s),Darwin)
@@ -36,6 +39,9 @@ app: build
 	@iconutil -c icns dist/prompts.iconset -o dist/Prompts.app/Contents/Resources/prompts.icns
 	@rm -rf dist/prompts.iconset
 	@sed 's/@VERSION@/$(VERSION)/g' build/darwin/Info.plist > dist/Prompts.app/Contents/Info.plist
+
+install: app
+	@sh build/darwin/install.sh dist/Prompts.app "$(INSTALL_DIR)" "$(CODESIGN_IDENTITY)" "$(LAUNCH)"
 
 test:
 	@go vet ./...

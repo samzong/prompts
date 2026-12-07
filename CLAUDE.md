@@ -15,6 +15,7 @@ make test    # Run go vet and go test -race for both default and nogui tags
 make bench   # Run internal/store search and copy benchmarks
 make build   # Build dist/prompts (uses build/darwin/footprint-overlay.sh on macOS)
 make app     # Assemble dist/Prompts.app on macOS
+make install # Build, sign, replace /Applications/Prompts.app, and launch on macOS
 make cli     # Build CGO_ENABLED=0 headless dist/prompts-cli (-tags nogui)
 make dev     # Run the desktop application directly with go run .
 ```

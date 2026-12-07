@@ -12,7 +12,6 @@ import (
 )
 
 type fakeHost struct {
-	desktop     bool
 	clipboard   string
 	copied      string
 	pasted      string
@@ -20,11 +19,10 @@ type fakeHost struct {
 	shortcut    string
 	enabled     bool
 	shortcutErr error
-	theme       string
+	theme       store.Theme
 	pickedDir   string
 }
 
-func (f *fakeHost) IsDesktop() bool       { return f.desktop }
 func (f *fakeHost) ReadClipboard() string { return f.clipboard }
 func (f *fakeHost) Copy(text string) error {
 	f.copied = text
@@ -43,7 +41,7 @@ func (f *fakeHost) OpenDataDir(string) error      { return nil }
 func (f *fakeHost) PickSourceDir() (string, error) { return f.pickedDir, nil }
 func (f *fakeHost) AccessibilityTrusted() bool    { return f.axTrusted }
 func (f *fakeHost) PromptAccessibility() bool     { return f.axTrusted }
-func (f *fakeHost) ApplyTheme(theme string)       { f.theme = theme }
+func (f *fakeHost) ApplyTheme(theme store.Theme)  { f.theme = theme }
 func (f *fakeHost) ApplyShortcut(shortcut string, enabled bool) error {
 	if f.shortcutErr != nil {
 		return f.shortcutErr
@@ -59,7 +57,7 @@ func TestAPICRUDSearchPasteAndSecurityGuards(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer st.Close()
-	host := &fakeHost{desktop: true, clipboard: "panic: nil pointer", axTrusted: true}
+	host := &fakeHost{clipboard: "panic: nil pointer", axTrusted: true}
 	h := New(st, host, nil, "0.2.0")
 
 	badReq := httptest.NewRequest(http.MethodPost, "/api/prompts", bytes.NewBufferString(`{"title":"x","content":"y"}`))

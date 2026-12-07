@@ -12,6 +12,28 @@ import (
 	"time"
 )
 
+type Theme string
+
+const (
+	ThemeSystem Theme = "system"
+	ThemeLight  Theme = "light"
+	ThemeDark   Theme = "dark"
+)
+
+func (t Theme) valid() bool {
+	return t == ThemeSystem || t == ThemeLight || t == ThemeDark
+}
+
+type PromptInput struct {
+	Slug        string   `json:"slug,omitempty"`
+	Title       string   `json:"title"`
+	Content     string   `json:"content"`
+	Description string   `json:"description,omitempty"`
+	Tags        []string `json:"tags"`
+	Source      string   `json:"source,omitempty"`
+	Folder      string   `json:"folder,omitempty"`
+}
+
 type Prompt struct {
 	ID          string    `json:"id"`
 	Slug        string    `json:"slug"`
@@ -35,13 +57,17 @@ type Source struct {
 	Valid bool   `json:"valid"`
 }
 
+type Preferences struct {
+	Shortcut        string `json:"shortcut"`
+	ShortcutEnabled bool   `json:"shortcutEnabled"`
+	AutoPaste       bool   `json:"autoPaste"`
+	Theme           Theme  `json:"theme"`
+	StartAtLogin    bool   `json:"startAtLogin"`
+}
+
 type Settings struct {
-	Sources         []string `json:"sources"`
-	Shortcut        string   `json:"shortcut"`
-	ShortcutEnabled bool     `json:"shortcutEnabled"`
-	AutoPaste       bool     `json:"autoPaste"`
-	Theme           string   `json:"theme"`
-	StartAtLogin    bool     `json:"startAtLogin"`
+	Sources []string `json:"sources"`
+	Preferences
 }
 
 type Data struct {
@@ -85,10 +111,12 @@ type Store struct {
 
 func DefaultSettings() Settings {
 	return Settings{
-		Shortcut:        "CmdOrCtrl+Shift+P",
-		ShortcutEnabled: true,
-		AutoPaste:       runtime.GOOS == "darwin",
-		Theme:           "system",
+		Preferences: Preferences{
+			Shortcut:        "CmdOrCtrl+Shift+P",
+			ShortcutEnabled: true,
+			AutoPaste:       runtime.GOOS == "darwin",
+			Theme:           ThemeSystem,
+		},
 	}
 }
 
@@ -231,15 +259,25 @@ func (s *Store) Close() error {
 	return s.saveUsageLocked()
 }
 
-func (s *Store) Reload() {
-	s.mu.Lock()
-	s.rescanLocked()
-	s.fingerprint = sourceFingerprint(s.settings.Sources)
-	cb := s.onChange
-	s.mu.Unlock()
+func notify(cb func()) {
 	if cb != nil {
 		go cb()
 	}
+}
+
+func (s *Store) refreshLocked() func() {
+	s.rescanLocked()
+	s.fingerprint = sourceFingerprint(s.settings.Sources)
+	return s.onChange
+}
+
+func (s *Store) findPromptLocked(id string) Prompt {
+	for _, p := range s.prompts {
+		if p.ID == id {
+			return clonePrompt(p)
+		}
+	}
+	return Prompt{}
 }
 
 func (s *Store) Snapshot() Data {
@@ -322,17 +360,7 @@ func (s *Store) Search(query, source, tag string, limit int) []SearchResult {
 		if a.score != b.score {
 			return b.score - a.score
 		}
-		pa, pb := &s.prompts[a.idx], &s.prompts[b.idx]
-		if pa.UsageCount != pb.UsageCount {
-			return pb.UsageCount - pa.UsageCount
-		}
-		if !pa.UpdatedAt.Equal(pb.UpdatedAt) {
-			if pa.UpdatedAt.After(pb.UpdatedAt) {
-				return -1
-			}
-			return 1
-		}
-		return strings.Compare(pa.Title, pb.Title)
+		return comparePrompts(&s.prompts[a.idx], &s.prompts[b.idx], true)
 	})
 	if limit > 0 && len(hits) > limit {
 		hits = hits[:limit]
@@ -387,8 +415,7 @@ func (s *Store) AddSource(rawPath string) (Source, error) {
 		s.mu.Unlock()
 		return Source{}, err
 	}
-	s.rescanLocked()
-	s.fingerprint = sourceFingerprint(s.settings.Sources)
+	cb := s.refreshLocked()
 	var found Source
 	for _, src := range s.sources {
 		if src.Path == abs {
@@ -396,11 +423,8 @@ func (s *Store) AddSource(rawPath string) (Source, error) {
 			break
 		}
 	}
-	cb := s.onChange
 	s.mu.Unlock()
-	if cb != nil {
-		go cb()
-	}
+	notify(cb)
 	return found, nil
 }
 
@@ -423,17 +447,13 @@ func (s *Store) RemoveSource(rawPath string) error {
 		s.mu.Unlock()
 		return err
 	}
-	s.rescanLocked()
-	s.fingerprint = sourceFingerprint(s.settings.Sources)
-	cb := s.onChange
+	cb := s.refreshLocked()
 	s.mu.Unlock()
-	if cb != nil {
-		go cb()
-	}
+	notify(cb)
 	return nil
 }
 
-func (s *Store) CreatePrompt(in Prompt) (Prompt, error) {
+func (s *Store) CreatePrompt(in PromptInput) (Prompt, error) {
 	in.Title = strings.TrimSpace(in.Title)
 	in.Content = strings.TrimSpace(in.Content)
 	if in.Title == "" || in.Content == "" {
@@ -486,25 +506,14 @@ func (s *Store) CreatePrompt(in Prompt) (Prompt, error) {
 		s.mu.Unlock()
 		return Prompt{}, err
 	}
-	s.rescanLocked()
-	s.fingerprint = sourceFingerprint(s.settings.Sources)
-	id := promptID(filePath)
-	var created Prompt
-	for _, p := range s.prompts {
-		if p.ID == id {
-			created = clonePrompt(p)
-			break
-		}
-	}
-	cb := s.onChange
+	cb := s.refreshLocked()
+	created := s.findPromptLocked(promptID(filePath))
 	s.mu.Unlock()
-	if cb != nil {
-		go cb()
-	}
+	notify(cb)
 	return created, nil
 }
 
-func (s *Store) UpdatePrompt(id string, in Prompt) (Prompt, error) {
+func (s *Store) UpdatePrompt(id string, in PromptInput) (Prompt, error) {
 	in.Title = strings.TrimSpace(in.Title)
 	in.Content = strings.TrimSpace(in.Content)
 	if in.Title == "" || in.Content == "" {
@@ -561,21 +570,10 @@ func (s *Store) UpdatePrompt(id string, in Prompt) (Prompt, error) {
 			_ = s.saveUsageLocked()
 		}
 	}
-	s.rescanLocked()
-	s.fingerprint = sourceFingerprint(s.settings.Sources)
-	newID := promptID(targetPath)
-	var updated Prompt
-	for _, p := range s.prompts {
-		if p.ID == newID {
-			updated = clonePrompt(p)
-			break
-		}
-	}
-	cb := s.onChange
+	cb := s.refreshLocked()
+	updated := s.findPromptLocked(promptID(targetPath))
 	s.mu.Unlock()
-	if cb != nil {
-		go cb()
-	}
+	notify(cb)
 	return updated, nil
 }
 
@@ -597,13 +595,9 @@ func (s *Store) DeletePrompt(id string) error {
 	}
 	delete(s.usage, cur.ID)
 	_ = s.saveUsageLocked()
-	s.rescanLocked()
-	s.fingerprint = sourceFingerprint(s.settings.Sources)
-	cb := s.onChange
+	cb := s.refreshLocked()
 	s.mu.Unlock()
-	if cb != nil {
-		go cb()
-	}
+	notify(cb)
 	return nil
 }
 
@@ -632,20 +626,18 @@ func (s *Store) UsePrompt(id string, vars map[string]string) (string, error) {
 	}
 	cb := s.onChange
 	s.mu.Unlock()
-	if cb != nil {
-		go cb()
-	}
+	notify(cb)
 	return content, nil
 }
 
-func (s *Store) UpdateSettings(in Settings) (Settings, error) {
+func (s *Store) UpdateSettings(in Preferences) (Settings, error) {
 	s.mu.Lock()
 	next := s.settings
 	next.Shortcut = NormalizeShortcut(in.Shortcut)
 	next.ShortcutEnabled = in.ShortcutEnabled
 	next.AutoPaste = in.AutoPaste
 	next.StartAtLogin = in.StartAtLogin
-	if in.Theme == "light" || in.Theme == "dark" || in.Theme == "system" {
+	if in.Theme.valid() {
 		next.Theme = in.Theme
 	}
 	s.settings = next
@@ -657,15 +649,13 @@ func (s *Store) UpdateSettings(in Settings) (Settings, error) {
 	saved := s.cloneSettingsLocked()
 	cb := s.onChange
 	s.mu.Unlock()
-	if cb != nil {
-		go cb()
-	}
+	notify(cb)
 	return saved, nil
 }
 
 func (s *Store) normalizeSettings() {
-	if s.settings.Theme != "light" && s.settings.Theme != "dark" && s.settings.Theme != "system" {
-		s.settings.Theme = "system"
+	if !s.settings.Theme.valid() {
+		s.settings.Theme = ThemeSystem
 	}
 	if s.settings.Shortcut == "" && s.settings.ShortcutEnabled {
 		s.settings.Shortcut = DefaultSettings().Shortcut
@@ -700,16 +690,7 @@ func (s *Store) rescanLocked() {
 		sources = append(sources, Source{Path: root, Name: names[root], Count: count, Valid: ok})
 	}
 	slices.SortFunc(prompts, func(a, b Prompt) int {
-		if a.UsageCount != b.UsageCount {
-			return b.UsageCount - a.UsageCount
-		}
-		if !a.UpdatedAt.Equal(b.UpdatedAt) {
-			if a.UpdatedAt.After(b.UpdatedAt) {
-				return -1
-			}
-			return 1
-		}
-		return strings.Compare(a.Slug, b.Slug)
+		return comparePrompts(&a, &b, false)
 	})
 	s.sources = sources
 	s.prompts = prompts
@@ -719,18 +700,29 @@ func (s *Store) rescanLocked() {
 	}
 }
 
-func (s *Store) saveConfigLocked() error {
-	raw, err := json.MarshalIndent(s.settings, "", "  ")
-	if err != nil {
-		return err
+func comparePrompts(a, b *Prompt, byTitle bool) int {
+	if a.UsageCount != b.UsageCount {
+		return b.UsageCount - a.UsageCount
 	}
-	return writeFileAtomic(s.configPath, raw)
+	if !a.UpdatedAt.Equal(b.UpdatedAt) {
+		if a.UpdatedAt.After(b.UpdatedAt) {
+			return -1
+		}
+		return 1
+	}
+	if byTitle {
+		return strings.Compare(a.Title, b.Title)
+	}
+	return strings.Compare(a.Slug, b.Slug)
 }
 
-func (s *Store) saveUsageLocked() error {
-	raw, err := json.MarshalIndent(s.usage, "", "  ")
+func (s *Store) saveConfigLocked() error { return writeJSONAtomic(s.configPath, s.settings) }
+func (s *Store) saveUsageLocked() error  { return writeJSONAtomic(s.usagePath, s.usage) }
+
+func writeJSONAtomic(path string, v any) error {
+	raw, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
 		return err
 	}
-	return writeFileAtomic(s.usagePath, raw)
+	return writeFileAtomic(path, raw)
 }

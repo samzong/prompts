@@ -19,7 +19,6 @@ import (
 )
 
 type Host interface {
-	IsDesktop() bool
 	ReadClipboard() string
 	Copy(text string) error
 	Paste(text string) (pasted bool, needsAccessibility bool, err error)
@@ -29,7 +28,7 @@ type Host interface {
 	AccessibilityTrusted() bool
 	PromptAccessibility() bool
 	ApplyShortcut(shortcut string, enabled bool) error
-	ApplyTheme(theme string)
+	ApplyTheme(theme store.Theme)
 }
 
 type Server struct {
@@ -52,12 +51,8 @@ func New(st *store.Store, host Host, assets fs.FS, version string, allowedHosts 
 	return http.HandlerFunc(s.serve)
 }
 
-func (s *Server) isDesktop() bool {
-	return s.host != nil && s.host.IsDesktop()
-}
-
 func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
-	if !s.isDesktop() && !s.allowedHost(r.Host) {
+	if s.host == nil && !s.allowedHost(r.Host) {
 		writeErr(w, http.StatusForbidden, "host not allowed")
 		return
 	}
@@ -80,10 +75,9 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 func (s *Server) routes(assets fs.FS) {
 	s.mux.HandleFunc("GET /api/state", s.getState)
 	s.mux.HandleFunc("GET /api/search", s.search)
-	s.mux.HandleFunc("POST /api/reload", s.reload)
 	s.mux.HandleFunc("POST /api/prompts", s.createPrompt)
 	s.mux.HandleFunc("PUT /api/prompts/{id}", s.updatePrompt)
-	s.mux.HandleFunc("DELETE /api/prompts/{id}", s.handleDelete(s.store.DeletePrompt))
+	s.mux.HandleFunc("DELETE /api/prompts/{id}", s.deletePrompt)
 	s.mux.HandleFunc("POST /api/prompts/{id}/copy", s.copyPrompt)
 	s.mux.HandleFunc("POST /api/sources", s.addSource)
 	s.mux.HandleFunc("DELETE /api/sources", s.removeSource)
@@ -102,14 +96,12 @@ func (s *Server) routes(assets fs.FS) {
 	}
 }
 
-func (s *Server) handleDelete(fn func(string) error) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if err := fn(r.PathValue("id")); err != nil {
-			writeStoreErr(w, err)
-			return
-		}
-		w.WriteHeader(http.StatusNoContent)
+func (s *Server) deletePrompt(w http.ResponseWriter, r *http.Request) {
+	if err := s.store.DeletePrompt(r.PathValue("id")); err != nil {
+		writeStoreErr(w, err)
+		return
 	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) getState(w http.ResponseWriter, _ *http.Request) {
@@ -125,15 +117,10 @@ func (s *Server) getState(w http.ResponseWriter, _ *http.Request) {
 		Data:                 s.store.Snapshot(),
 		Version:              s.version,
 		DataDir:              s.store.Dir(),
-		Desktop:              s.isDesktop(),
+		Desktop:              s.host != nil,
 		Platform:             runtime.GOOS,
 		AccessibilityTrusted: axTrusted,
 	})
-}
-
-func (s *Server) reload(w http.ResponseWriter, _ *http.Request) {
-	s.store.Reload()
-	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) search(w http.ResponseWriter, r *http.Request) {
@@ -142,16 +129,12 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 	if limit <= 0 || limit > 200 {
 		limit = 20
 	}
-	source := q.Get("source")
-	if source == "" {
-		source = q.Get("folder")
-	}
-	writeJSON(w, http.StatusOK, s.store.Search(q.Get("q"), source, q.Get("tag"), limit))
+	writeJSON(w, http.StatusOK, s.store.Search(q.Get("q"), q.Get("source"), q.Get("tag"), limit))
 }
 
 func (s *Server) createPrompt(w http.ResponseWriter, r *http.Request) {
-	var in store.Prompt
-	if !decodeJSON(w, r, &in) {
+	var in store.PromptInput
+	if !decodeJSON(w, r, &in, false) {
 		return
 	}
 	p, err := s.store.CreatePrompt(in)
@@ -163,8 +146,8 @@ func (s *Server) createPrompt(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) updatePrompt(w http.ResponseWriter, r *http.Request) {
-	var in store.Prompt
-	if !decodeJSON(w, r, &in) {
+	var in store.PromptInput
+	if !decodeJSON(w, r, &in, false) {
 		return
 	}
 	p, err := s.store.UpdatePrompt(r.PathValue("id"), in)
@@ -175,13 +158,20 @@ func (s *Server) updatePrompt(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, p)
 }
 
+type copyResult struct {
+	Content            string `json:"content"`
+	Copied             bool   `json:"copied"`
+	Pasted             bool   `json:"pasted"`
+	NeedsAccessibility bool   `json:"needsAccessibility"`
+}
+
 func (s *Server) copyPrompt(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Variables map[string]string `json:"variables"`
 		Paste     bool              `json:"paste"`
 		Hide      bool              `json:"hide"`
 	}
-	if !decodeOptionalJSON(w, r, &req) {
+	if !decodeJSON(w, r, &req, true) {
 		return
 	}
 	id := r.PathValue("id")
@@ -199,39 +189,32 @@ func (s *Server) copyPrompt(w http.ResponseWriter, r *http.Request) {
 		writeStoreErr(w, err)
 		return
 	}
+	res := copyResult{Content: content}
 	if req.Paste && s.host != nil && s.store.Settings().AutoPaste {
 		pasted, needsAX, err := s.host.Paste(content)
 		if err != nil {
 			writeErr(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{
-			"content":            content,
-			"copied":             true,
-			"pasted":             pasted,
-			"needsAccessibility": needsAX,
-		})
-		return
+		res.Copied = true
+		res.Pasted = pasted
+		res.NeedsAccessibility = needsAX
+	} else {
+		res.Copied = s.host != nil && s.host.Copy(content) == nil
+		if (req.Hide || req.Paste) && s.host != nil {
+			s.host.HidePicker()
+		}
 	}
-	copied := s.host != nil && s.host.Copy(content) == nil
-	if (req.Hide || req.Paste) && s.host != nil {
-		s.host.HidePicker()
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"content":            content,
-		"copied":             copied,
-		"pasted":             false,
-		"needsAccessibility": false,
-	})
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (s *Server) addSource(w http.ResponseWriter, r *http.Request) {
-	if !s.isDesktop() {
+	if s.host == nil {
 		writeErr(w, http.StatusNotImplemented, "manage folders in desktop app or config.json")
 		return
 	}
 	var req struct{ Path string `json:"path"` }
-	if !decodeJSON(w, r, &req) {
+	if !decodeJSON(w, r, &req, false) {
 		return
 	}
 	src, err := s.store.AddSource(req.Path)
@@ -243,12 +226,12 @@ func (s *Server) addSource(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) removeSource(w http.ResponseWriter, r *http.Request) {
-	if !s.isDesktop() {
+	if s.host == nil {
 		writeErr(w, http.StatusNotImplemented, "manage folders in desktop app or config.json")
 		return
 	}
 	var req struct{ Path string `json:"path"` }
-	if !decodeJSON(w, r, &req) {
+	if !decodeJSON(w, r, &req, false) {
 		return
 	}
 	if err := s.store.RemoveSource(req.Path); err != nil {
@@ -290,8 +273,8 @@ func (s *Server) promptAccessibility(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (s *Server) updateSettings(w http.ResponseWriter, r *http.Request) {
-	var in store.Settings
-	if !decodeJSON(w, r, &in) {
+	var in store.Preferences
+	if !decodeJSON(w, r, &in, false) {
 		return
 	}
 	in.Shortcut = store.NormalizeShortcut(in.Shortcut)
@@ -303,7 +286,7 @@ func (s *Server) updateSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if s.isDesktop() && in.StartAtLogin != prev.StartAtLogin {
+	if s.host != nil && in.StartAtLogin != prev.StartAtLogin {
 		if err := autostart.Set(in.StartAtLogin); err != nil {
 			if shortcutChanged {
 				_ = s.host.ApplyShortcut(prev.Shortcut, prev.ShortcutEnabled)
@@ -329,7 +312,7 @@ func (s *Server) openDataDir(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct{ Path string `json:"path"` }
-	if !decodeOptionalJSON(w, r, &req) {
+	if !decodeJSON(w, r, &req, true) {
 		return
 	}
 	target := s.store.Dir()
@@ -371,17 +354,17 @@ func (s *Server) allowedOrigin(origin, reqHost string) bool {
 		return true
 	}
 	if origin == "null" {
-		return s.isDesktop()
+		return s.host != nil
 	}
 	u, err := url.Parse(origin)
 	if err != nil {
 		return false
 	}
 	h := strings.ToLower(u.Hostname())
-	if s.isDesktop() && (u.Scheme == "wails" || h == "wails.localhost") {
+	if s.host != nil && (u.Scheme == "wails" || h == "wails.localhost") {
 		return true
 	}
-	if !s.isDesktop() && reqHost != "" && !strings.EqualFold(u.Host, strings.TrimSpace(reqHost)) {
+	if s.host == nil && reqHost != "" && !strings.EqualFold(u.Host, strings.TrimSpace(reqHost)) {
 		return false
 	}
 	return h == "localhost" || h == "127.0.0.1" || h == "::1" || s.extraHosts[h]
@@ -407,24 +390,13 @@ func hasJSONContentType(r *http.Request) bool {
 	return err == nil && strings.EqualFold(mt, "application/json")
 }
 
-func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
-	if !hasJSONContentType(r) {
+func decodeJSON(w http.ResponseWriter, r *http.Request, dst any, optional bool) bool {
+	ct := r.Header.Get("Content-Type")
+	if (!optional || ct != "") && !hasJSONContentType(r) {
 		writeErr(w, http.StatusUnsupportedMediaType, "content-type must be application/json")
 		return false
 	}
-	if err := json.NewDecoder(r.Body).Decode(dst); err != nil {
-		writeErr(w, http.StatusBadRequest, "invalid json")
-		return false
-	}
-	return true
-}
-
-func decodeOptionalJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
-	if r.Header.Get("Content-Type") != "" && !hasJSONContentType(r) {
-		writeErr(w, http.StatusUnsupportedMediaType, "content-type must be application/json")
-		return false
-	}
-	if err := json.NewDecoder(r.Body).Decode(dst); err != nil && !errors.Is(err, io.EOF) {
+	if err := json.NewDecoder(r.Body).Decode(dst); err != nil && (!optional || !errors.Is(err, io.EOF)) {
 		writeErr(w, http.StatusBadRequest, "invalid json")
 		return false
 	}

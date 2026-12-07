@@ -32,7 +32,7 @@
   color: var(--fg-2);
 }
 .picker-list { flex: 1; overflow: auto; padding: 8px; display: flex; flex-direction: column; gap: 2px; }
-.picker-item { padding: 9px 11px; border-radius: 8px; cursor: pointer; display: flex; align-items: center; gap: 11px; transition: background 90ms ease; }
+.picker-item { padding: 9px 11px; border-radius: 8px; cursor: pointer; display: flex; align-items: center; gap: 11px; flex-shrink: 0; transition: background 90ms ease; }
 .picker-item-ic {
   width: 28px;
   height: 28px;

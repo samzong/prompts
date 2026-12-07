@@ -223,6 +223,9 @@ static void promptsPresentPicker(void *nsWindowPtr, double x, double y, double w
 		NSWindow *window = (__bridge NSWindow *)nsWindowPtr;
 		promptsConfigurePicker(nsWindowPtr);
 		promptsSetWindowFrame(nsWindowPtr, x, y, w, h);
+		if (NSApp != nil && [NSApp isHidden]) {
+			[NSApp unhideWithoutActivation];
+		}
 		[window orderFrontRegardless];
 		[window makeKeyWindow];
 		NSView *wv = promptsFindWebView(window.contentView);
@@ -231,12 +234,120 @@ static void promptsPresentPicker(void *nsWindowPtr, double x, double y, double w
 		}
 	}
 }
+
+static void promptsPrepareMainWindow(void) {
+	@autoreleasepool {
+		if (NSApp == nil) {
+			return;
+		}
+		if ([NSApp activationPolicy] != NSApplicationActivationPolicyRegular) {
+			[NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+		}
+		if ([NSApp isHidden]) {
+			[NSApp unhide:nil];
+		}
+	}
+}
+
+static void promptsFocusMainWindow(void *nsWindowPtr) {
+	@autoreleasepool {
+		if (NSApp == nil) {
+			return;
+		}
+		promptsPrepareMainWindow();
+		if (@available(macOS 14.0, *)) {
+			[NSApp activate];
+		} else {
+			#pragma clang diagnostic push
+			#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+			[NSApp activateIgnoringOtherApps:YES];
+			#pragma clang diagnostic pop
+		}
+		if (nsWindowPtr != NULL) {
+			NSWindow *window = (__bridge NSWindow *)nsWindowPtr;
+			[window makeKeyAndOrderFront:nil];
+		}
+	}
+}
+
+static void promptsSyncAccessoryIfNoRegularWindow(void) {
+	@autoreleasepool {
+		if (NSApp == nil) {
+			return;
+		}
+		BOOL pickerVisible = NO;
+		for (NSWindow *win in [NSApp windows]) {
+			if ([win isKindOfClass:[NSPanel class]]) {
+				if ([win isVisible]) {
+					pickerVisible = YES;
+				}
+				continue;
+			}
+			if ([win isVisible] || [win isMiniaturized]) {
+				return;
+			}
+		}
+		if (!pickerVisible && [NSApp isActive]) {
+			[NSApp hide:nil];
+		}
+		if ([NSApp activationPolicy] != NSApplicationActivationPolicyAccessory) {
+			[NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+		}
+	}
+}
+
+static void promptsHideFromDockOnClose(void *nsWindowPtr) {
+	@autoreleasepool {
+		if (nsWindowPtr == NULL) {
+			dispatch_async(dispatch_get_main_queue(), ^{
+				promptsSyncAccessoryIfNoRegularWindow();
+			});
+			return;
+		}
+		NSWindow *window = (__bridge NSWindow *)nsWindowPtr;
+		__block id token = nil;
+		token = [[NSNotificationCenter defaultCenter]
+			addObserverForName:NSWindowWillCloseNotification
+			object:window
+			queue:[NSOperationQueue mainQueue]
+			usingBlock:^(NSNotification *note) {
+				(void)note;
+				if (token != nil) {
+					[[NSNotificationCenter defaultCenter] removeObserver:token];
+					token = nil;
+				}
+				dispatch_async(dispatch_get_main_queue(), ^{
+					promptsSyncAccessoryIfNoRegularWindow();
+				});
+			}];
+	}
+}
 */
 import "C"
 
 import "github.com/wailsapp/wails/v3/pkg/application"
 
 func (h *host) setupTray() {}
+
+func prepareMainWindow() {
+	C.promptsPrepareMainWindow()
+}
+
+func focusMainWindow(w *application.WebviewWindow) {
+	if w == nil {
+		return
+	}
+	C.promptsFocusMainWindow(w.NativeWindow())
+}
+
+func hideDockOnMainClose(w *application.WebviewWindow) {
+	if w == nil {
+		return
+	}
+	application.InvokeSync(func() {
+		C.promptsHideFromDockOnClose(w.NativeWindow())
+	})
+}
 
 func axTrusted(prompt bool) bool {
 	p := 0

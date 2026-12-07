@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -190,5 +191,45 @@ func TestUpdateSettingsRollsBackShortcutWhenPersistFails(t *testing.T) {
 	}
 	if host.shortcut != "CmdOrCtrl+Shift+P" {
 		t.Fatalf("shortcut was not rolled back on store failure: got %q", host.shortcut)
+	}
+}
+
+func TestSearchReturnsAllPromptsWithoutDefaultCap(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	for i := 0; i < 25; i++ {
+		if _, err := st.CreatePrompt(store.PromptInput{
+			Title:   fmt.Sprintf("Prompt %02d", i),
+			Content: fmt.Sprintf("Body for prompt %02d", i),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h := New(st, &fakeHost{}, nil, "0.2.0")
+
+	for _, tc := range []struct {
+		name string
+		url  string
+		want int
+	}{
+		{name: "unlimited default", url: "/api/search?q=", want: 25},
+		{name: "limit above 200", url: "/api/search?q=&limit=250", want: 25},
+		{name: "explicit positive limit", url: "/api/search?q=&limit=7", want: 7},
+	} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tc.url, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s: expected 200, got %d", tc.name, rec.Code)
+		}
+		var results []store.SearchResult
+		if err := json.Unmarshal(rec.Body.Bytes(), &results); err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if len(results) != tc.want {
+			t.Fatalf("%s: got %d results, want %d", tc.name, len(results), tc.want)
+		}
 	}
 }

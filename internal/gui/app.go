@@ -97,6 +97,9 @@ func Run(st *store.Store, version string) error {
 }
 
 func (h *host) openMain() {
+	if h.started.Load() {
+		prepareMainWindow()
+	}
 	h.mu.Lock()
 	w := h.mainWin
 	if w == nil {
@@ -119,16 +122,23 @@ func (h *host) openMain() {
 		w = h.app.Window.NewWithOptions(opts)
 		w.RegisterHook(events.Common.WindowClosing, func(*application.WindowEvent) {
 			h.mu.Lock()
-			if h.mainWin == w {
+			wasMain := h.mainWin == w
+			if wasMain {
 				h.mainWin = nil
 			}
 			h.mu.Unlock()
+			if wasMain {
+				hideDockOnMainClose(w)
+			}
 		})
 		h.mainWin = w
 	}
 	h.mu.Unlock()
 	w.Show()
 	w.Focus()
+	if h.started.Load() {
+		focusMainWindow(w)
+	}
 }
 
 func (h *host) showMain() {

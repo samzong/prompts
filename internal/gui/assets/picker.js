@@ -1,12 +1,12 @@
 const input = $("#q"), list = $("#list"), countEl = $("#count"), fillView = $("#fillView"), fillTitle = $("#fillTitle"), pickerBack = $("#pickerBack"), pickerIcon = $("#pickerIcon"), hintsEl = $("#pickerHints");
 let items = [], active = 0, timer = null, seq = 0, fillPrompt = null, fillVars = Object.create(null);
-let runtime = { desktop: false, autoPaste: false, axTrusted: false };
+let runtime = { autoPaste: false, axTrusted: false };
 
 pickerIcon.replaceChildren(icon("search", 16));
 pickerBack.replaceChildren(icon("back", 15));
 
 function canAutoPaste() {
-  return runtime.desktop && runtime.autoPaste && runtime.axTrusted;
+  return runtime.autoPaste && runtime.axTrusted;
 }
 
 function renderHints() {
@@ -158,11 +158,7 @@ async function submitPrompt(p, variables, wantPaste) {
     const body = { paste: !!wantPaste, hide: true };
     if (variables) body.variables = variables;
     const res = await api("POST", `/api/prompts/${encodeURIComponent(p.id)}/copy`, body);
-    if (!res.copied && navigator.clipboard) await navigator.clipboard.writeText(res.content);
-    if (!runtime.desktop) {
-      toast("Copied to clipboard");
-      if (fillPrompt) exitFill();
-    } else if (res.needsAccessibility) {
+    if (res.needsAccessibility) {
       toast("Copied — grant Accessibility in Settings for Auto-Paste");
     }
   } catch (e) { toast(e.message, true); }
@@ -183,7 +179,6 @@ async function queryNow() {
 async function syncState() {
   try {
     const data = await api("GET", "/api/state");
-    runtime.desktop = !!data.desktop;
     runtime.autoPaste = !!data.settings?.autoPaste;
     runtime.axTrusted = !!data.accessibilityTrusted;
     if (data?.settings?.theme) applyTheme(data.settings.theme);

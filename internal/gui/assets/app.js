@@ -1,7 +1,7 @@
 const state = {
   prompts: [], sources: [],
   settings: { sources: [], shortcut: "CmdOrCtrl+Shift+P", shortcutEnabled: true, autoPaste: true, theme: "system", startAtLogin: false },
-  version: "", dataDir: "", desktop: false, platform: "", axTrusted: false,
+  version: "", dataDir: "", platform: "", axTrusted: false,
   view: "list", source: "", tag: "", query: "", selectedId: "", editingId: "",
   varValues: Object.create(null), copiedKey: "",
 };
@@ -19,7 +19,7 @@ async function copyPrompt(id, variables, key) {
   const k = key || id;
   try {
     const res = await api("POST", `/api/prompts/${encodeURIComponent(id)}/copy`, variables ? { variables } : {});
-    if (!res.copied && navigator.clipboard) await navigator.clipboard.writeText(res.content);
+    if (!res.copied) throw new Error("Copy failed");
     state.copiedKey = k;
     toast("Copied to clipboard");
     await reload(true);
@@ -40,10 +40,10 @@ async function reload(preserveEditor = false) {
   Object.assign(state, {
     prompts: data.prompts || [], sources: data.sources || [],
     settings: data.settings || state.settings, version: data.version || "", dataDir: data.dataDir || "",
-    desktop: !!data.desktop, platform: data.platform || "", axTrusted: !!data.accessibilityTrusted,
+    platform: data.platform || "", axTrusted: !!data.accessibilityTrusted,
   });
-  document.documentElement.classList.toggle("desktop-mac", state.desktop && IS_MAC);
-  if (state.desktop && !window._wailsRuntimeLoaded) {
+  document.documentElement.classList.toggle("desktop-mac", IS_MAC);
+  if (!window._wailsRuntimeLoaded) {
     window._wailsRuntimeLoaded = true;
     import("/wails/runtime.js").catch(() => {});
   }
@@ -80,7 +80,6 @@ function confirmDelete(title, message, onConfirm) {
 }
 
 async function addSourceFolder() {
-  if (!state.desktop) return;
   try {
     const res = await api("POST", "/api/sources/pick");
     if (res) { toast(`Mounted ${res.name}`); await reload(); }
@@ -103,25 +102,22 @@ function renderSidebar() {
     })
   );
 
-  $("#btnAddSource").hidden = !state.desktop;
   $("#navSources").replaceChildren(
     ...(state.sources.length
       ? state.sources.map((src) => {
-          const rowActions = state.desktop
-            ? [
-                btn(null, "icon-btn", (e) => {
-                  e.stopPropagation();
-                  api("POST", "/api/open-data-dir", { path: src.path }).catch((err) => toast(err.message, true));
-                }, { title: "Open in Finder" }, "folderOpen"),
-                btn(null, "icon-btn danger-txt", (e) => {
-                  e.stopPropagation();
-                  confirmDelete("Unmount Folder", `Remove "${src.name}" from Prompts? Markdown files on disk are not deleted.`, async () => {
-                    await api("DELETE", "/api/sources", { path: src.path });
-                    if (state.source === src.path) state.source = "";
-                  });
-                }, { title: "Unmount" }, "close"),
-              ]
-            : [];
+          const rowActions = [
+            btn(null, "icon-btn", (e) => {
+              e.stopPropagation();
+              api("POST", "/api/open-data-dir", { path: src.path }).catch((err) => toast(err.message, true));
+            }, { title: "Open in Finder" }, "folderOpen"),
+            btn(null, "icon-btn danger-txt", (e) => {
+              e.stopPropagation();
+              confirmDelete("Unmount Folder", `Remove "${src.name}" from Prompts? Markdown files on disk are not deleted.`, async () => {
+                await api("DELETE", "/api/sources", { path: src.path });
+                if (state.source === src.path) state.source = "";
+              });
+            }, { title: "Unmount" }, "close"),
+          ];
           return navRow("folder", src.name, src.count, state.view === "list" && state.source === src.path,
             () => { state.view = "list"; state.source = src.path; state.tag = ""; render(); },
             rowActions

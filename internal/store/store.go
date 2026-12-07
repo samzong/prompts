@@ -189,11 +189,6 @@ func (s *Store) bootstrapFirstRun(isolated bool) {
 			}
 		}
 	}
-	if migratedDir := s.migrateLegacyJSON(); migratedDir != "" {
-		if !slices.Contains(s.settings.Sources, migratedDir) {
-			s.settings.Sources = append(s.settings.Sources, migratedDir)
-		}
-	}
 	if len(s.settings.Sources) == 0 {
 		def := filepath.Join(s.dir, "prompts")
 		_ = os.MkdirAll(def, 0o755)

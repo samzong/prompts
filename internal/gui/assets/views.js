@@ -114,8 +114,8 @@ function renderSettings(state, actions) {
   };
 
   const shortcutBox = el("div", {
-    class: `shortcut-box${!s.shortcutEnabled || !state.desktop ? " disabled" : ""}`,
-    tabindex: s.shortcutEnabled && state.desktop ? "0" : "-1",
+    class: `shortcut-box${!s.shortcutEnabled ? " disabled" : ""}`,
+    tabindex: s.shortcutEnabled ? "0" : "-1",
     role: "button",
     title: "Click and press shortcut",
     onfocus: () => shortcutBox.replaceChildren(el("span", { class: "muted" }, "Press keys…")),
@@ -135,7 +135,7 @@ function renderSettings(state, actions) {
     ["dark", "Dark", "moon"],
   ];
 
-  const isMacDesktop = state.desktop && state.platform === "darwin";
+  const isMac = state.platform === "darwin";
 
   return el("div", null,
     el("div", { class: "section-heading" }, "Appearance"),
@@ -147,8 +147,8 @@ function renderSettings(state, actions) {
         ))
       )
     ),
-    state.desktop && el("div", { class: "section-heading" }, "Desktop"),
-    state.desktop && el("div", { class: "panel group-panel" },
+    el("div", { class: "section-heading" }, "Desktop"),
+    el("div", { class: "panel group-panel" },
       el("div", { class: "row" },
         el("div", { class: "row-text" }, el("div", { class: "row-title" }, "Global Quick Picker"), el("div", { class: "row-sub" }, "Summon the floating launcher from any app")),
         el("div", { class: "row-actions" },
@@ -156,7 +156,7 @@ function renderSettings(state, actions) {
           shortcutBox
         )
       ),
-      isMacDesktop && el("div", { class: "row" },
+      isMac && el("div", { class: "row" },
         el("div", { class: "row-text" },
           el("div", { class: "row-title" }, "Auto-Paste on Enter"),
           el("div", { class: "row-sub" }, state.axTrusted
@@ -189,7 +189,7 @@ function renderSettings(state, actions) {
           el("div", { class: "row-title" }, src.name, " ", el("span", { class: "muted tabular" }, `(${src.count})`)),
           el("div", { class: "mono-path" }, src.path)
         ),
-        state.desktop && el("div", { class: "row-actions" },
+        el("div", { class: "row-actions" },
           btn(null, "icon-btn", () => api("POST", "/api/open-data-dir", { path: src.path }).catch((err) => toast(err.message, true)), { title: "Open in Finder" }, "folderOpen"),
           btn("Unmount", "btn sm ghost danger-txt", () => actions.confirmDelete("Unmount Folder", `Remove "${src.name}" from Prompts? Markdown files on disk are not deleted.`, async () => {
             await api("DELETE", "/api/sources", { path: src.path });
@@ -197,7 +197,7 @@ function renderSettings(state, actions) {
           }))
         )
       )),
-      state.desktop && el("div", { class: "row" },
+      el("div", { class: "row" },
         el("div", { class: "row-text" }, el("div", { class: "row-title" }, "Mount Markdown Folder"), el("div", { class: "row-sub" }, "Reads *.md files live without polluting Git history")),
         btn("Add Folder", "btn row-btn", actions.addSourceFolder, null, "plus")
       )
@@ -206,7 +206,7 @@ function renderSettings(state, actions) {
     el("div", { class: "panel group-panel" },
       el("div", { class: "row" },
         el("div", { class: "row-text" }, el("div", { class: "row-title" }, "Config Directory"), el("div", { class: "mono-path" }, state.dataDir)),
-        state.desktop && btn("Open Folder", "btn row-btn", () => api("POST", "/api/open-data-dir").catch((err) => toast(err.message, true)), null, "folderOpen")
+        btn("Open Folder", "btn row-btn", () => api("POST", "/api/open-data-dir").catch((err) => toast(err.message, true)), null, "folderOpen")
       ),
       el("div", { class: "row" },
         el("div", { class: "row-text" }, el("div", { class: "row-title" }, "Version"), el("div", { class: "row-sub" }, "Local-only storage, zero background network calls")),

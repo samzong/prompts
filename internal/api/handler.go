@@ -112,8 +112,8 @@ func (s *Server) getState(w http.ResponseWriter, _ *http.Request) {
 func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	limit, _ := strconv.Atoi(q.Get("limit"))
-	if limit <= 0 || limit > 200 {
-		limit = 20
+	if limit < 0 {
+		limit = 0
 	}
 	writeJSON(w, http.StatusOK, s.store.Search(q.Get("q"), q.Get("source"), q.Get("tag"), limit))
 }

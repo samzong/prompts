@@ -156,7 +156,8 @@ function render() {
     );
     return row;
   }));
-  list.children[active]?.scrollIntoView({ block: "nearest" });
+  if (active === 0) list.scrollTop = 0;
+  else list.children[active]?.scrollIntoView({ block: "nearest" });
 }
 
 function activateItem(p, wantPaste) {
@@ -183,7 +184,7 @@ async function queryNow() {
   const id = ++seq;
   try {
     const q = input.value.trim();
-    const res = await api("GET", `/api/search?q=${encodeURIComponent(q)}&limit=10`);
+    const res = await api("GET", `/api/search?q=${encodeURIComponent(q)}`);
     if (id !== seq) return;
     items = res;
     active = 0;

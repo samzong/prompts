@@ -33,7 +33,10 @@ func clearFrontApp()                            {}
 func takeFrontApp() int32                         { return 0 }
 func activateApp(int32) bool                      { return false }
 func sendCmdV()                                 {}
-func configurePicker(*application.WebviewWindow)  {}
+func configurePicker(*application.WebviewWindow)     {}
+func prepareMainWindow()                             {}
+func focusMainWindow(*application.WebviewWindow)     {}
+func hideDockOnMainClose(*application.WebviewWindow) {}
 func repositionPicker(w *application.WebviewWindow) {
 	if w != nil {
 		w.Center()

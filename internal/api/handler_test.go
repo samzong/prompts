@@ -6,6 +6,8 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"runtime"
 	"testing"
 
 	"github.com/samzong/prompts/internal/store"
@@ -159,4 +161,34 @@ func TestAPICRUDSearchPasteAndSecurityGuards(t *testing.T) {
 func jsonString(s string) string {
 	b, _ := json.Marshal(s)
 	return string(b)
+}
+
+func TestUpdateSettingsRollsBackShortcutWhenPersistFails(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("requires non-root unix permissions")
+	}
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	host := &fakeHost{shortcut: "CmdOrCtrl+Shift+P", enabled: true}
+	h := New(st, host, nil, "0.2.0")
+
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(dir, 0o700)
+
+	req := httptest.NewRequest(http.MethodPut, "/api/settings", bytes.NewBufferString(`{"shortcut":"CmdOrCtrl+Shift+K","shortcutEnabled":true,"theme":"dark"}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("expected 500 when config dir is read-only, got %d", rec.Code)
+	}
+	if host.shortcut != "CmdOrCtrl+Shift+P" {
+		t.Fatalf("shortcut was not rolled back on store failure: got %q", host.shortcut)
+	}
 }

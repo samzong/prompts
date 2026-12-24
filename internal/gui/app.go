@@ -165,7 +165,7 @@ func (h *host) ensurePicker() *application.WebviewWindow {
 		Frameless:       true,
 		AlwaysOnTop:     true,
 		Hidden:          true,
-		HideOnFocusLost: true,
+		HideOnFocusLost: false,
 		HideOnEscape:    false,
 		InitialPosition: application.WindowCentered,
 		Mac: application.MacWindow{
@@ -191,9 +191,12 @@ func (h *host) ensurePicker() *application.WebviewWindow {
 		e.Cancel()
 		clearFrontApp()
 		w.Hide()
+		w.ExecJS("window.promptsPickerReset && window.promptsPickerReset()")
 	})
 	w.OnWindowEvent(events.Common.WindowLostFocus, func(*application.WindowEvent) {
 		clearFrontApp()
+		w.Hide()
+		w.ExecJS("window.promptsPickerReset && window.promptsPickerReset()")
 	})
 	h.picker = w
 	return w
@@ -203,6 +206,7 @@ func hideAndRestorePicker(p *application.WebviewWindow) bool {
 	target := takeFrontApp()
 	if p != nil {
 		p.Hide()
+		p.ExecJS("window.promptsPickerReset && window.promptsPickerReset()")
 	}
 	return activateApp(target)
 }
